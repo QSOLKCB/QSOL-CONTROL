@@ -1,7 +1,7 @@
 {
   "protocol": "qsol-control-render-edge/1",
-  "schema_version": 2,
-  "role": "source-pinned-authenticated-readonly-inspection",
+  "schema_version": 3,
+  "role": "authenticated-workspaces-and-read-only-inspection",
   "status": "deployment_verified_separately",
   "public_endpoints": [
     {
@@ -23,7 +23,8 @@
       "operations": [
         "control.health",
         "control.capabilities"
-      ]
+      ],
+      "operator_required": true
     },
     {
       "method": "POST",
@@ -31,7 +32,8 @@
       "authentication": true,
       "operations": [
         "edge.snapshot"
-      ]
+      ],
+      "operator_required": true
     },
     {
       "method": "POST",
@@ -39,13 +41,14 @@
       "authentication": true,
       "operations": [
         "edge.oracle.query"
-      ]
+      ],
+      "operator_required": true
     },
     {
       "method": "POST",
       "path": "/auth/session",
       "authentication": true,
-      "claim": "operator session exchange, exact origin"
+      "claim": "confirmed account session exchange, exact origin"
     },
     {
       "method": "POST",
@@ -57,7 +60,53 @@
       "method": "GET",
       "path": "/operator",
       "authentication": true,
-      "claim": "operator page, verified session cookie"
+      "claim": "operator page, verified session cookie",
+      "operator_required": true
+    },
+    {
+      "method": "GET",
+      "path": "/workspace",
+      "authentication": true,
+      "operator_required": false,
+      "operations": []
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspace",
+      "authentication": true,
+      "operator_required": false,
+      "operations": [
+        "read",
+        "save",
+        "history",
+        "open",
+        "delete"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/room",
+      "authentication": true,
+      "operator_required": false,
+      "operations": [
+        "join",
+        "read",
+        "post",
+        "remove",
+        "leave"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/arks",
+      "authentication": true,
+      "operator_required": true,
+      "operations": [
+        "checkpoint",
+        "import",
+        "restore",
+        "export"
+      ]
     }
   ],
   "components": {
@@ -95,10 +144,10 @@
     "source_pins": "deployment/source-pins.json",
     "network_destination_override": false,
     "request_limit": "process-local",
-    "free_audit": "ephemeral",
-    "durable_multiuser": false,
+    "free_audit": "supabase_postgresql_gateway_events",
+    "durable_multiuser": true,
     "authentication": "supabase_auth",
-    "authorization": "public.qsol_current_operator",
+    "authorization": "public.qsol_access",
     "private_table": "qsol_private.operators",
     "session_check": "active_session_and_confirmed_user_each_request",
     "cookie": "__Host-qsol-session; Secure; HttpOnly; SameSite=Strict; Path=/",
@@ -106,7 +155,17 @@
     "max_session_seconds": 3600,
     "refresh_token_persisted": false,
     "loopback_bearer": "random_per_process",
-    "shared_operator_bearer": false
+    "shared_operator_bearer": false,
+    "storage": "public.qsol_persist",
+    "operator_actions": [
+      "open",
+      "delete",
+      "all_ark_operations",
+      "all_inspections"
+    ],
+    "storage_auth": "session_plus_gateway_header",
+    "room_membership": "explicit_opt_in",
+    "world_persistence": "verified_ark_preservation_only"
   },
   "excluded": [
     "council.run",

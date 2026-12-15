@@ -59,7 +59,12 @@
       "blueprint": "render.yaml",
       "direct_public_mutations": false,
       "public_control_webui": false,
-      "free_plan_durable_audit": false,
+      "free_plan_durable_audit": true,
+      "storage": "supabase_postgresql",
+      "gateway_access": "public.qsol_access",
+      "workspace": "confirmed_user",
+      "meeting_room": "explicit_join",
+      "preservation": "native_world_arks",
       "source_commits_pinned": true,
       "allowlisted_operations": [
         "control.health",

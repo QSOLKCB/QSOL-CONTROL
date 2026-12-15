@@ -5,6 +5,7 @@ const output = document.getElementById("result");
 const connect = document.getElementById("connect");
 const query = document.getElementById("oracle");
 const clear = document.getElementById("clear");
+const keep = document.getElementById("keep");
 let leaving = false;
 
 function reset() {
@@ -17,7 +18,7 @@ function reset() {
 
 function post(path, payload) {
   return fetch(path, {
-    method: "POST", headers: {"Content-Type": "application/json"},
+    method: "POST", headers: {"Content-Type": "application/json", "X-Qsol-View": document.body.dataset.view},
     body: JSON.stringify(payload), credentials: "same-origin", cache: "no-store",
     redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000)
   });
@@ -49,7 +50,8 @@ async function inspect(path, payload) {
   status.textContent = "CHECKING";
   output.textContent = "";
   try {
-    const response = await post(path, payload);
+    const save = keep.checked;
+    const response = await post(path, save ? {...payload, save} : payload);
     if (leaving) return;
     if (response.status === 401 || response.status === 403) return signOut();
     const body = await response.json();
@@ -60,7 +62,7 @@ async function inspect(path, payload) {
       return;
     }
     output.textContent = JSON.stringify(body, null, 2);
-    status.textContent = body.ok ? "COMPLETE" : "PARTIAL / CHECK DETAILS";
+    status.textContent = (body.ok ? "COMPLETE" : "PARTIAL / CHECK DETAILS") + (save ? " · SAVED" : "");
   } catch {
     if (!leaving) status.textContent = "GATEWAY UNAVAILABLE";
   } finally {

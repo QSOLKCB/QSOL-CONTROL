@@ -129,7 +129,7 @@ REMOTE_ACCESS != EPISTEMIC_PRIVILEGE
 
 ### Render inspection gateway
 
-The public observatory links to the gateway. Only the Render sign-in page contacts Supabase Auth. The browser exchanges a Supabase access token for an opaque HttpOnly handle. The server checks the token with the project's Data API on every protected request. Row-level security restricts the result to the current operator with a live session. A fresh process-local bearer authenticates the separate CONTROL loopback connection. No Supabase credentials enter CONTROL, NEXUS, FED or ORACLE. The private operator list grants read-only inspection and no federation membership.
+The public observatory links to the gateway. Only the Render sign-in page contacts Supabase Auth. The browser exchanges a Supabase access token for an opaque HttpOnly handle. The server checks the token with the project's Data API on every protected request. Row-level security limits the operator membership lookup to the current account. A fresh process-local bearer authenticates the separate CONTROL loopback connection. No Supabase credentials enter CONTROL, NEXUS, FED or ORACLE. The private operator list grants read-only inspection and Ark access. All confirmed users with active sessions have isolated workspaces. PostgreSQL checks the gateway proof, current session, operation and row owner inside its private functions. Shared text requires explicit room membership. NEXUS verifies and restores every World Ark into a fresh directory. Neither the room nor the archive grants execution or federation membership.
 
 ### Optional external consensus extension
 

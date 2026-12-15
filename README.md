@@ -391,9 +391,11 @@ Automatic truth scoring, hidden chain-of-thought capture, literal lattice-cognit
 
 See [`EXTENSIONS.md`](EXTENSIONS.md), [`extensions/manifest.json`](extensions/manifest.json), [`extensions/README4AI.md`](extensions/README4AI.md), and [`docs/POST-ROADMAP-EXTENSIONS.md`](docs/POST-ROADMAP-EXTENSIONS.md).
 
-## Optional Render read-only inspection edge (development preview)
+## Render workspaces and read-only inspection
 
-The `deployment/` overlay composes **pinned** NEXUS, FED and ORACLE sources with CONTROL's existing authenticated Agent API gateway. It supports real NEXUS operation discovery, FED SDK conformance, ORACLE exact-subject read-only queries and CONTROL health/capabilities. It serves a separate operator page, **not** the loopback WebUI. The [operator sign-in](https://qsol-control-edge.onrender.com/) uses Supabase email and password. The gateway checks the active session and an administrator-managed operator list on every protected request. GitHub Pages stays public. Render's free instance has **ephemeral audit storage**.
+The `deployment/` overlay composes **pinned** NEXUS, FED and ORACLE sources with CONTROL's existing authenticated Agent API gateway. It supports real NEXUS operation discovery, FED SDK conformance, ORACLE exact-subject read-only queries and CONTROL health/capabilities. It serves a separate operator page, **not** the loopback WebUI. [Sign in](https://qsol-control-edge.onrender.com/) with a confirmed Supabase account. Each account has a private notebook and operational history. Humans and AI clients can explicitly join a shared text room. Its content is untrusted. GitHub Pages stays public.
+
+Approved operators can also save inspection results and ORACLE queries, preserve NEXUS World Arks in PostgreSQL and verify a fresh restore. The archive is a checkpoint. The live runtime stays local.
 
 There is no new Council execution, WorldStore mutation, FED peer networking, ORACLE append, CONTROL storage write or provider credential handling. See [deployment/README.md](deployment/README.md), [deployment/edge-contract.json](deployment/edge-contract.json) and [render.yaml](render.yaml).
 

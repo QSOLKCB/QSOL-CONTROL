@@ -1,4 +1,4 @@
-# Existing services need both variables saved before their first Auth deploy.
+# Existing services need all required variables saved before their first Auth deploy.
 services:
   - type: web
     name: qsol-control-edge
@@ -15,4 +15,6 @@ services:
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: QSOL_PERSISTENCE_KEY
         sync: false

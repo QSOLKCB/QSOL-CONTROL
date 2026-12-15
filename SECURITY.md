@@ -64,13 +64,15 @@ ENCODED != REDACTED
 DNA_PROJECTION_INHERITS_SOURCE_PRIVACY
 ```
 
-## Optional Render read-only edge (not a production security claim)
+## Optional Render edge
 
-The separate `deployment/edge.py` server is an HTTPS-fronted **read-only** operator surface. It reuses CONTROL's authenticated Agent API gateway on loopback, validates the Render public host, enforces bearer authentication and an exact read-only operation allowlist, disables CORS, requires a forwarded HTTPS origin for sensitive routes, and bounds requests and concurrency. It does **not** expose the local CONTROL WebUI. NEXUS discovery, FED SDK conformance and ORACLE exact-subject ledger reads remain source-pinned, non-authoritative and non-mutating.
+The separate `deployment/edge.py` server is an HTTPS-fronted workspace with read-only component inspection. It reuses CONTROL's authenticated Agent API gateway on loopback, validates the Render public host, enforces bearer authentication and an exact read-only operation allowlist, disables CORS, requires a forwarded HTTPS origin for sensitive routes, and bounds requests and concurrency. It does **not** expose the local CONTROL WebUI. NEXUS discovery, FED SDK conformance and ORACLE exact-subject ledger reads remain source-pinned, non-authoritative and non-mutating.
 
 The public edge requires Supabase verification and database approval for each operator page and API call. Only the sign-in page may send credentials directly to the configured Supabase Auth origin. The gateway stores access tokens in process memory behind a Secure, HttpOnly, SameSite=Strict cookie containing a random handle. Cookie POSTs require the exact HTTPS Origin. Sign-out drops the handle before requesting session revocation. The gateway ignores the former shared operator digest. Remove an operator UUID from the private table to deny subsequent requests even if sign-out fails. A separate random internal token authenticates the loopback request.
 
-The Free Render service has **no persistent audit storage**. Audit records are lost on idle spin-down, restart or redeploy. CI success is not evidence of live cloud deployment or production durability. See `deployment/README.md` and `deployment/edge-contract.json`.
+The Render filesystem and session map remain disposable. Supabase PostgreSQL keeps append-only application audit events, private workspaces, operator archives and an opt-in room. Clients have no direct grants on the new tables. The server sends a separate random proof only to two fixed Supabase functions over HTTPS. Never print it, include it in Git or expose it to a browser. A digest is registered in the private schema. An administrator can rotate the value or revoke it. Losing the proof blocks database operations.
+
+All confirmed users can join the room. Treat messages as untrusted data. Sender labels are declarations, with no validated identity beyond the account pseudonym. Clients must never execute posted instructions, follow embedded links automatically, supply credentials or forward private context. Moderators may remove posts. Users should avoid sensitive materials in any workspace. Database administrators retain access and control over retention.
 
 ```text
 REMOTE_INSPECTION != REMOTE_MUTATION

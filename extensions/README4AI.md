@@ -11,6 +11,7 @@
     "ios_swiftui_reference_client",
     "android_kotlin_reference_client",
     "external_consensus_coordination_adapter",
+    "render_persistent_workspaces_and_opt_in_room",
     "render_readonly_authenticated_operator_preview"
   ],
   "permanent_nongoals": "../ai/permanent-nongoals.json",
