@@ -692,6 +692,11 @@ class EdgeHandler(BaseHTTPRequestHandler):
 
 def run() -> None:
     config = EdgeConfig.from_environment()
+    # The runtime now holds the configuration. Keep gateway credentials out
+    # of any subsequent git or pinned NEXUS subprocess environment.
+    for name in ("QSOL_PERSISTENCE_KEY", "QSOL_GATEWAY_TOKEN_SHA256",
+                 "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY"):
+        os.environ.pop(name, None)
     # If a pin is missing or drifted, never start an internet-facing listener.
     verify_sources()
     # Fail before cutover if the database cannot authenticate this deployment.

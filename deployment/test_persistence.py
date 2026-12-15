@@ -1,6 +1,7 @@
 """HTTP and native World Ark regression checks, no network services needed."""
 import base64
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,16 @@ from deployment.test_edge import USER, AUTH, TOKEN
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_startup_scrubs_secret_before_subprocesses(self):
+        from deployment.edge import run
+        env = {"QSOL_PERSISTENCE_KEY": AUTH.gateway_key,
+               "SUPABASE_URL": AUTH.url, "SUPABASE_PUBLISHABLE_KEY": AUTH.publishable_key,
+               "RENDER_EXTERNAL_HOSTNAME":"edge.invalid"}
+        with patch.dict(os.environ, env), patch("deployment.edge.verify_sources", side_effect=OSError):
+            with self.assertRaises(OSError):
+                run()
+            self.assertNotIn("QSOL_PERSISTENCE_KEY", os.environ)
+
     def test_proof_only_on_storage_and_preflight(self):
         with patch('deployment.supabase_auth.http.client.HTTPSConnection') as factory:
             conn = factory.return_value
