@@ -12,7 +12,7 @@ function launch(script, reply) {
   const events = {};
   const elements = {};
   for (const name of ["login", "email", "password", "submit", "message",
-                       "subject", "state", "result", "connect", "oracle", "clear"]) {
+                       "subject", "keep", "state", "result", "connect", "oracle", "clear"]) {
     elements[name] = {
       value: "", textContent: "", disabled: false, dataset: {url, key: "public-key"},
       addEventListener(event, fn) { events[name + ":" + event] = fn; },
@@ -23,7 +23,7 @@ function launch(script, reply) {
   const locations = [];
   const context = {
     AbortSignal,
-    document: {getElementById: id => elements[id]},
+    document: {body: {dataset: {view: "fixture"}}, getElementById: id => elements[id]},
     window: {
       location: {replace: value => locations.push(value), reload: () => locations.push("reload")},
       addEventListener(event, fn) { events[event] = fn; },
@@ -48,7 +48,7 @@ async function login(exchange) {
 }
 
 test("password goes only to Auth, exchange submits only the bearer", async () => {
-  const {calls, elements, locations} = await login([200, {ok: true}]);
+  const {calls, elements, locations} = await login([200, {ok: true, operator:true}]);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].target, url + "/auth/v1/token?grant_type=password");
   assert.equal(calls[0].options.credentials, "omit");
@@ -64,10 +64,10 @@ test("password goes only to Auth, exchange submits only the bearer", async () =>
   assert.ok(!JSON.stringify(calls).includes("unused"));
 });
 
-test("unapproved sign-in revokes the new session without exposing errors", async () => {
+test("ineligible sign-in revokes the new session without exposing errors", async () => {
   const {calls, elements, locations} = await login([403, {message: "sensitive"}]);
   assert.equal(calls[2].target, url + "/auth/v1/logout?scope=local");
-  assert.match(elements.message.textContent, /does not have operator access/);
+  assert.match(elements.message.textContent, /confirmed, active account/);
   assert.equal(elements.password.value, "");
   assert.deepEqual(locations, []);
 });
@@ -102,4 +102,14 @@ test("expired access returns to login and stale views cannot repaint", async () 
   assert.equal(other.elements.result.textContent, "");
   other.events.pageshow({persisted: true});
   assert.deepEqual(other.locations, ["reload"]);
+});
+
+test("confirmed member reaches the workspace and operator saves are explicit",async () => {
+  const member = await login([200,{ok:true,operator:false}]);
+  assert.deepEqual(member.locations,["/workspace"]);
+  const state = launch("operator.js",()=>[200,{ok:true}]);
+  state.elements.keep.checked = true;
+  await state.events["connect:click"]();
+  assert.equal(JSON.parse(state.calls[0].options.body).save,true);
+  assert.equal(state.calls[0].options.headers["X-Qsol-View"],"fixture");
 });

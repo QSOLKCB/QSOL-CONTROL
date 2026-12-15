@@ -35,16 +35,16 @@ form.addEventListener("submit", async event => {
     }
     token = (await response.json()).access_token;
     if (typeof token !== "string" || !token) throw Error();
-    message.textContent = "Checking operator access…";
+    message.textContent = "Checking workspace access…";
     const session = await post("/auth/session", {}, {Authorization: "Bearer " + token}, "same-origin");
     if (!session.ok) {
       message.textContent = session.status === 403
-        ? "This account does not have operator access."
-        : "Could not open an operator session. Please try again shortly.";
+        ? "A confirmed, active account is required."
+        : "Could not open a session. Please try again shortly.";
       return;
     }
     token = undefined;
-    window.location.replace("/operator");
+    window.location.replace((await session.json()).operator ? "/operator" : "/workspace");
   } catch {
     message.textContent = "Could not reach the sign-in service. Please try again.";
   } finally {

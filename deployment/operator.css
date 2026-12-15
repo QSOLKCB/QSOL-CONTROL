@@ -27,3 +27,30 @@
   .components{display:none}
   .entry .foot{gap:10px}
 }
+[hidden]{display:none!important}
+.desk .eyebrow{margin-top:38px}
+.desk h1{font-size:clamp(2.6rem,5vw,4rem)}
+.desk .panel{margin:0 0 16px;scroll-margin-top:70px}
+.desk .panel h2{font-size:1.18rem;margin-bottom:16px}
+.desk .panel p{color:#c0cecd}
+.desk .actions,.top .actions{align-items:center;gap:12px}
+.desk nav a{font: .88rem var(--mono);padding:5px 12px 5px 0}
+.desk .hint{min-height:0;flex:none;font-size:.78rem}
+.desk button,.top button,.desk select{font-size:.91rem;padding:10px 14px}
+.desk label{margin:18px 0 10px;line-height:1.5}
+.desk textarea,.desk select{color:var(--text);background:#0c171b;font:1rem/1.5 var(--sans);border:1px solid #4d6666}
+.desk textarea{padding:13px;width:100%;resize:vertical;scroll-margin-top:80px;margin-bottom:10px}
+.desk textarea:focus,.desk select:focus{outline:2px solid var(--accent)}
+#notice{position:sticky;top:0;z-index:2;background:var(--bg);padding:12px 0;font:.83rem/1.6 var(--mono);color:var(--accent);border-top:1px solid var(--border)}
+#notice.error{color:var(--danger)}
+#chat,#messages,.desk .item{width:100%;min-width:0}
+#messages,#events,#records,#arks{max-height:365px;overflow:auto;margin-top:16px;overflow-wrap:anywhere}
+.desk .item{border-top:1px solid var(--border);padding:14px 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.item strong,.item small,#capacity,#savedCount{font:.8rem/1.6 var(--mono);color:var(--accent)}
+.item small{display:block;color:var(--muted)}
+.item p{margin:5px 0;white-space:pre-wrap}
+.item button{font-weight:500}
+#file{max-width:390px}
+.keep{margin:0 0 16px;font:.9rem var(--sans)}
+.keep input{width:auto;accent-color:var(--accent)}
+@media(max-width:750px){.desk .two{gap:0}.top .actions{font-size:.88rem}.desk .panel{padding:16px}.desk .actions{gap:8px}}

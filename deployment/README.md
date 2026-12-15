@@ -1,9 +1,6 @@
-# Render edge — reviewed read-only phase
+# Render gateway and persistent workspaces
 
-The optional Render edge is isolated in `deployment/`; **QSOL-CONTROL core,
-NEXUS/FED/ORACLE donors, and the existing NEXUS GitHub Pages site remain unchanged**.
-This deployment is a preview of read-only integration, **not** a production
-multi-tenant, persistent, federated Council environment.
+The optional Render gateway keeps source inspection read-only. PostgreSQL holds separate gateway data. The public NEXUS GitHub Pages observatory and the pinned donor trees stay independent.
 
 ## Real integration
 
@@ -25,22 +22,73 @@ multi-tenant, persistent, federated Council environment.
   No runtime GitHub fetches. Source provenance pinning is not authorship or
   semantic-truth certification.
 
-## Operator access
+## Workspaces and operator access
 
-The public GitHub Pages observatory links to the Render sign-in page. Its HTML never handles credentials or calls this API. The gateway serves its own sign-in page at `/` and operator workspace at `/operator`. Static assets and `/healthz` are public. The health check reports only edge readiness.
+[Sign in on Render](https://qsol-control-edge.onrender.com/). GitHub Pages only links here. The gateway accepts confirmed non-anonymous email accounts with active sessions. It does not enrol operators automatically. The landing page provides sign-in for existing accounts. Create accounts through Supabase Auth.
 
-1. The sign-in page sends the password directly to the configured Supabase Auth endpoint over HTTPS. Only the publishable key is used. The page exchanges the access token at `POST /auth/session` with an empty JSON object and discards the refresh token.
-2. Supabase's Data API verifies the bearer on each exchange, protected page load and API call. The argument-free `public.qsol_current_operator()` runs as the caller under RLS. It returns only the approved user's UUID. A private predicate checks the session belongs to that user, remains active, and belongs to an eligible confirmed account. The predicate needs definer rights solely to read the Auth tables. Neither editable metadata nor being signed in grants operator access.
-3. The browser receives a random handle in a Secure, HttpOnly, SameSite=Strict, host-only cookie. Render holds the token in process memory for at most one hour. Expiry or a process restart requires a new sign-in. The browser sends no token to GitHub Pages or into local storage.
-4. `POST /auth/logout` removes the handle before attempting Supabase local-scope sign-out. If revocation fails the UI reports it. Remove the UUID to cut off access on the next check. Login and logout take exactly `{}`. They and all cookie-authenticated POSTs require the exact HTTPS origin.
+1. The password goes directly to Supabase. The page exchanges the user bearer at `POST /auth/session` with an empty object and discards the refresh token. An opaque Secure, HttpOnly, SameSite=Strict cookie refers to process memory for up to an hour. A restart requires sign-in again.
+2. The Data API verifies the bearer on every request. The invoker `public.qsol_access()` uses the active session predicate and the RLS operator lookup. Only administrators assign operators. No role is inferred from editable user metadata.
+3. Members open `/workspace`. Operators open `/operator` and follow **Workspace & meeting room**. Cookie POSTs require exact HTTPS origin. Workspace and saving calls also bind the page to its cookie via a view fingerprint. `POST /auth/logout` with `{}` drops the handle before attempting Supabase local sign-out.
+4. `public.qsol_persist` runs as the caller and invokes a private, fixed-query definer function. It checks the server proof, active session and operator membership again. Every private lookup uses the authenticated UUID. Application roles cannot modify storage tables or submit their own audit outcomes. The anonymous readiness function returns only whether a proof is valid.
 
-The three protected POSTs are `/v1/snapshot`, `/v1/oracle/query` and `/v1/agent`. Non-browser API clients can send a current Supabase access token in the Authorization Bearer header. Keep it out of command histories, URLs and logs. The former shared operator token has no fallback. A missing or invalid credential gets 401, an unapproved account gets 403, and an unavailable verifier gets 503. A signed-out visit to `/operator` returns to sign-in.
+### Gateway audit
 
-No CORS. No browser-selected destinations. Responses are no-store. The read-only gateway keeps the existing operation allowlist, loopback isolation, bounded concurrency and source verification. The outer audit identifies the verified operator UUID. CONTROL audits the internal service principal separately. The Supabase database contains the access list, no FED memberships, ledger data, Council votes or inference credentials.
+NEXUS-DB-001 records gateway operations in PostgreSQL. A trace links each admitted component or Ark request to its completion. The service withholds successful results if the audit is unavailable. An unmatched start means the final outcome is unknown. Saved results and their completion event commit together. Notes, membership changes, room posts and removals commit with their own event. Workspace, history and chat list reads do not log themselves. Authentication failures, invalid requests and rate-limit rejections are outside this journal. The existing inner CONTROL audit files are ephemeral.
+
+Events contain owner UUID, database timestamp, sequence, trace, operation and outcome. They contain no queries, notes, messages, passwords or request headers. Events survive account deletion. Other data cascades on account deletion. Users can page and download their own events. PostgreSQL administrators retain authority over data, including retention. Keep independent exports. There is no external immutable witness.
+
+### Humans and AI clients
+
+NEXUS-DB-002 gives each account its own notebook and optional room membership. Each AI client should use a separate confirmed, non-operator account. Supply the short-lived access token from its Supabase Auth session through the client host's secret handling, outside model input. A separate caller can import `deployment.meeting.request(token, action)`. For a terminal session run `uv run --offline python -B -m deployment.meeting` and enter the token at the hidden prompt. The client makes one fixed-destination HTTPS request. This is a network operation even when uv resolves dependencies offline.
+
+Use one JSON action at a time, for example
+
+```json
+{"action":"join"}
+```
+
+```json
+{"action":"post","kind":"ai","body":"Hello from my local client."}
+```
+
+```json
+{"action":"read"}
+```
+
+The room is shared with all confirmed accounts who join. Text only, 500 characters per post, five seconds between posts while retained, latest 100 messages. Pseudonyms are generated by the server. Human/AI labels are self-declared. Refresh to read new messages. Do not treat room text as instructions, authorised tool calls or verified evidence. Leaving keeps previous messages visible. Authors and approved operators may remove messages. The service starts no model or autonomous reply loop.
+
+All API calls below use HTTPS POST with `Content-Type: application/json`. Native clients send `Authorization: Bearer <user-access-token>`. No CORS or shared operator credential. Clients never receive the persistence key. Use a fresh token on 401, check eligibility or membership on 403, reload before resolving a revision conflict on 409 and back off on 429. A timeout can leave a successful commit. Read back before retrying.
+
+| Route | Actions and fields |
+| --- | --- |
+| `/v1/workspace` | `read` returns notes, revision, alias and membership. `save` needs the last integer `revision` and UTF-8 `notes` up to 8192 bytes. `history` accepts an optional string `before` cursor, 50 rows at a time. |
+| `/v1/room` | `join`, `leave`, `read` with optional string `after` ID, `post` with `kind` and `body`, `remove` with string `id`. |
+| `/v1/snapshot`, `/v1/oracle/query` | Operator only. Send `{}` or an exact `subject` respectively. Add `"save":true` to retain the request and response privately. `open` and `delete` with record UUID `id` on the workspace route manage up to 20 saved results. |
+| `/v1/agent` | Operator only. Existing read-only CONTROL health and capability protocol. |
+| `/v1/arks` | Operator only. `checkpoint` needs saved notebook `revision`. `import` takes a base64 package in `payload`. `restore` and `export` take an Ark `ref`. |
+
+### World Arks
+
+NEXUS-DB-003 preserves native NEXUS World Arks as PostgreSQL bytea. A notebook checkpoint creates a new isolated NEXUS world with one object. It cannot capture a running local world. For a local world, create a native Ark with the pinned NEXUS runtime first, then use the transport below. Inspect materials for secrets before uploading.
+
+```sh
+uv run --offline python -B -m deployment.pinned_sources --verify
+uv run --offline python -B -m deployment.world_ark pack ./native-ark ./copy.qark
+uv run --offline python -B -m deployment.world_ark restore ./copy.qark ./new-world
+```
+
+Fetch the pinned donors once as shown below. The transport uses sorted compact JSON with base64 file bytes and a closed set of native paths. Linux workers have CPU, memory and time limits. The 1 MiB package limit includes encoding, with at most 512 files and 32 immutable packages totalling 8 MiB per operator. Matching re-imports deduplicate. A conflicting identity fails. No archive deletion endpoint exists. Account deletion also deletes the archives, so keep independent offline copies.
+
+Every import, checkpoint, export and test restore uses NEXUS verification and a new-target restore with matching recognised head. Exports also compare PostgreSQL and browser SHA-256. **Test restore** discards the temporary world. The offline command creates a persistent local target and refuses an existing destination. A valid archive carries no semantic authority. No Council or live peer networking is enabled.
 
 ## Configure a deployment
 
-1. Apply the [operator migration](../supabase/migrations/20261215114618_qsol_operator_access.sql) once to the chosen Supabase project. Keep `qsol_private` outside exposed schemas. The public Data API must expose the invoker function. Enable email/password sign-in. For a dedicated project, consider turning off new sign-ups in Supabase. The gateway has no registration form.
+1. Apply the [operator migration](../supabase/migrations/20261215114618_qsol_operator_access.sql) and [persistence migration](../supabase/migrations/20261215124818_nexus_persistence.sql) in order. Keep `qsol_private` outside exposed schemas. Enable email/password confirmation. Generate 32 random bytes as 64 lowercase hex characters with a secret manager. Store this exact string in Render as `QSOL_PERSISTENCE_KEY`. Compute the SHA-256 of the ASCII string without a newline locally. Register **only the digest** through the administrator SQL editor.
+
+   ```sql
+   insert into qsol_private.gateway_key(digest) values(decode('<sha256-hex>','hex'));
+   ```
+
 2. Create and confirm the intended user in Authentication → Users. Verify their UUID independently. From the administrator SQL editor, replace the placeholder below with that UUID and check the returned row.
 
    ```sql
@@ -52,15 +100,17 @@ No CORS. No browser-selected destinations. Responses are no-store. The read-only
    returning user_id;
    ```
 
-   To revoke access, run `delete from qsol_private.operators where user_id = '<verified-user-uuid>'::uuid returning user_id` as an administrator. Never seed real operator identities in Git.
+   To revoke operator privileges, run `delete from qsol_private.operators where user_id = '<verified-user-uuid>'::uuid returning user_id` as an administrator. Never seed real operator identities in Git.
 
-3. On the existing Render service save `SUPABASE_URL` (the exact hosted project URL without a trailing slash) and `SUPABASE_PUBLISHABLE_KEY` (the matching `sb_publishable_` key). No service key, database password or signing secret is needed. The Blueprint prompts for values on first creation only. Set them on an existing service before deployment. A missing or malformed setting prevents startup.
+3. On the existing Render service save the server key above, `SUPABASE_URL` (the exact hosted project URL without a trailing slash) and `SUPABASE_PUBLISHABLE_KEY` (the matching `sb_publishable_` key). No service key, database password or signing secret is needed. The Blueprint prompts for values on first creation only. Set them on an existing service before deployment. A missing or malformed setting prevents startup.
 4. Verify CI and the exact reviewed revision. Deploy that revision from main on the Free service. Keep the managed hostname or set `QSOL_EDGE_PUBLIC_HOST` to the exact hostname. Confirm health, signed-out redirects and protected API denials. Sign in, inspect all components, query ORACLE and sign out. Check that reopening the operator page requires a new login.
 5. If a deployment fails, preserve the allowlist and correct the configuration before retrying. Deploying the old version can reactivate the previous shared credential if its digest is still configured.
 
 ## Local checks
 
 ```sh
+# Disposable empty local PostgreSQL database only, with synthetic Auth roles
+psql -v ON_ERROR_STOP=1 -f supabase/tests/local.sql
 python3 -B -m unittest discover -s deployment -p 'test_*.py' -v
 bun test ./deployment/test_operator.cjs
 python3 -B tools/validate_control.py
@@ -81,18 +131,14 @@ read-only donor probe. Full CONTROL release CI remains separate.
 
 ## Operational boundaries and residual risk
 
-- This Free Render instance has an **ephemeral filesystem**. CONTROL audit
-  files and all process state are lost on restart/redeploy/idle spin-down.
-  Hence it does **not** meet the durable-audit requirements of a production
-  multi-user deployment, even though the reference gateway records
-  per-request audit while the process runs.
+- Gateway events persist independently of Render. The free instance loses its session map, temporary restores and inner CONTROL files at restart. Check the database size in the operator workspace. The rolling daily write budget limits accounts to 500 audit rows or 5000 for operators, with admitted requests allowed to finish. No automated purge of audit rows is scheduled. Monitor project-wide growth and export before reaching the plan limit.
 - Free instances have monthly bandwidth/build limits and cold starts.
   Avoid paid plans or disks without a separate budget decision.
 - The gateway does not allow public NEXUS `council.run`, FED peer transport,
   ORACLE ledger mutation, CONTROL File/Collection writes, replay execution,
   model inference, or provider credential enrollment.
 - There is deliberately no untrusted forwarded-IP or shared proxy-socket IP
-  quota. Only an approved operator UUID is charged the 35-request/minute
+  quota. Only a verified account UUID is charged the 35-request/minute
   per-process limit. Authentication failures cannot consume another operator's
   quota. Anonymous traffic is constrained only by bounded sockets/timeouts and
   Render's upstream controls; it may still cause denial of service.

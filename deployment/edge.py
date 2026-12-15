@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Read-only QSOL edge gateway for Render-managed TLS.
+"""QSOL edge gateway for Render-managed TLS.
 
 Render alone terminates public HTTPS. The established CONTROL remote Agent API
 runs on 127.0.0.1 with its existing bearer/ACL/audit guards, never on an
-externally reachable socket. The public edge explicitly admits only
-read-only status, protocol inspection, and exact-subject ORACLE queries.
+externally reachable socket. Source operations stay read-only. Personal storage and an opt-in
+room live in PostgreSQL, with native NEXUS Ark recovery in fresh targets.
 
-NOT a remote NEXUS Council or FED networking deployment. No persistent world.
+NOT a remote NEXUS Council or FED networking deployment. No mutable hosted world.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import secrets
 import http.client
 import importlib.util
@@ -33,6 +34,7 @@ from api.remote_http import (
     RemoteGatewayConfig, RemotePrincipal, RemoteRecordAccess,
     build_server, token_digest,
 )
+from deployment.persistence import LIMITS, Storage, Refused, parse
 from deployment.supabase_auth import (
     BEARER, COOKIE, LIFETIME, AccessDenied, AuthUnavailable, Sessions, Supabase,
 )
@@ -96,7 +98,8 @@ class EdgeConfig:
             port=port,
             control_port=local_port,
             auth=Supabase(os.environ.get("SUPABASE_URL", ""),
-                          os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")),
+                          os.environ.get("SUPABASE_PUBLISHABLE_KEY", ""),
+                          os.environ.get("QSOL_PERSISTENCE_KEY", "")),
             control_root=Path(os.environ.get("QSOL_EDGE_CONTROL_ROOT", "/tmp/qsol-edge-control")),
         )
 
@@ -347,7 +350,8 @@ class EdgeHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, data: bytes, content_type: str, *,
               cookie: str | None = None, login_redirect: bool = False) -> None:
-        if len(data) > MAX_OUTPUT:
+        limit = {"/v1/arks": 1450000, "/v1/room": 330000, "/v1/workspace": 196608}
+        if len(data) > limit.get(self.path, MAX_OUTPUT):
             data = _json({"protocol": EDGE_PROTOCOL, "ok": False,
                           "error": "response_limit"})
             status, content_type = 503, "application/json; charset=utf-8"
@@ -422,7 +426,7 @@ class EdgeHandler(BaseHTTPRequestHandler):
                 return match.group(1)
         return None
 
-    def _verify(self, token: str | None) -> str:
+    def _verify(self, token: str | None):
         if token is None:
             raise AccessDenied(401)
         if not self.server._auth_slots.acquire(blocking=False):
@@ -448,12 +452,12 @@ class EdgeHandler(BaseHTTPRequestHandler):
                        "application/json; charset=utf-8", cookie="")
             return
         token = self._bearer()
-        operator = self._verify(token)
-        if not self.server.admit(operator):
+        account = self._verify(token)
+        if not self.server.admit(account.id):
             self._error(429, "rate_limited")
             return
         handle = self.server.sessions.create(token, previous)
-        self._send(200, _json({"ok": True}), "application/json; charset=utf-8",
+        self._send(200, _json({"ok": True, "operator": account.operator}), "application/json; charset=utf-8",
                    cookie=handle)
 
     def _body(self, maximum: int) -> bytes | None:
@@ -511,10 +515,13 @@ class EdgeHandler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self._send(HTTPStatus.NO_CONTENT, b"", "image/x-icon")
             return
-        if path == "/operator":
+        if path in ("/operator", "/workspace"):
             handle = self._handle()
             try:
-                self._verify(self.server.sessions.lookup(handle))
+                account = self._verify(self.server.sessions.lookup(handle))
+                if path == "/operator" and not account.operator:
+                    self._error(403, "operator_required")
+                    return
             except AccessDenied:
                 self.server.sessions.lookup(handle, remove=True)
                 self._send(303, b"", "text/plain", cookie="" if handle else None,
@@ -527,6 +534,8 @@ class EdgeHandler(BaseHTTPRequestHandler):
             "/": ("login.html", "text/html; charset=utf-8"),
             "/index.html": ("login.html", "text/html; charset=utf-8"),
             "/operator": ("operator.html", "text/html; charset=utf-8"),
+            "/workspace": ("workspace.html", "text/html; charset=utf-8"),
+            "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
             "/login.js": ("login.js", "text/javascript; charset=utf-8"),
             "/operator.css": ("operator.css", "text/css; charset=utf-8"),
             "/operator.js": ("operator.js", "text/javascript; charset=utf-8"),
@@ -540,6 +549,8 @@ class EdgeHandler(BaseHTTPRequestHandler):
         except OSError:
             self._error(HTTPStatus.SERVICE_UNAVAILABLE, "asset_missing")
             return
+        if path in ("/workspace", "/operator"):
+            data = data.replace(b"{{VIEW}}", hashlib.sha256(handle.encode()).hexdigest().encode())
         if filename == "login.html":
             # Both substitutions are strictly alphabet-checked at startup.
             auth = self.server.config.auth
@@ -551,7 +562,7 @@ class EdgeHandler(BaseHTTPRequestHandler):
         if not self._policy():
             return
         session_route = self.path in {"/auth/session", "/auth/logout"}
-        if not session_route and self.path not in {"/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
+        if not session_route and self.path not in LIMITS and self.path not in {"/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
             self._error(HTTPStatus.NOT_FOUND, "not_found")
             return
         # Cookie requests and login/logout must come from this exact origin.
@@ -566,123 +577,139 @@ class EdgeHandler(BaseHTTPRequestHandler):
                 self._session_request()
                 return
             token = self._bearer() if has_bearer else self.server.sessions.lookup(self._handle())
-            operator = self._verify(token)
+            account = self._verify(token)
+            if not self.server.admit(account.id):
+                self._error(429, "rate_limited")
+                return
+            if not account.operator and self.path not in ("/v1/workspace", "/v1/room"):
+                raise AccessDenied(403)
+            limit = LIMITS.get(self.path, MAX_AGENT_BODY if self.path == "/v1/agent" else MAX_BODY)
+            raw = self._body(limit)
+            if raw is None:
+                return
+            store = Storage(self.server.config, token, account)
+            body = {} if self.path == "/v1/agent" else parse(raw)
+            if cookie_auth and (self.path in LIMITS or body.get("save")):
+                # A tab opened before switching accounts cannot save to the new account.
+                expected = hashlib.sha256(self._handle().encode()).hexdigest()
+                if self.headers.get_all("X-Qsol-View", []) != [expected]:
+                    raise Refused("session_changed", 409)
+            if self.path in LIMITS:
+                if self.path == "/v1/arks":
+                    if not self.server._inspections.acquire(blocking=False):
+                        raise Refused("inspection_busy", 429)
+                    try:
+                        result = store.execute(self.path, body)
+                    finally:
+                        self.server._inspections.release()
+                else:
+                    result = store.execute(self.path, body)
+                self._reply(200, {"ok": True, "authority": "none", **result})
+                return
+            self._inspect(store, raw, body)
         except AccessDenied as exc:
-            self._error(exc.status, "auth_required" if exc.status == 401 else "operator_required")
-            return
+            self._error(exc.status, "auth_required" if exc.status == 401 else "access_denied")
         except AuthUnavailable:
-            self._error(503, "auth_unavailable")
-            return
-        if not self.server.admit(operator):
-            self._error(HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
-            return
+            self._error(503, "auth_or_storage_unavailable")
+        except Refused as exc:
+            self._error(exc.status, exc.code)
+        except (ValueError, RecursionError):
+            self._error(400, "invalid_request")
+
+    def _inspect(self, store, raw, request):
         # Only a per-process random credential may cross the CONTROL boundary.
         internal = "Bearer " + self.server.config.loopback_token
         principal = self.server.core_server.authenticate(internal)
         if principal is None:
             self._error(503, "control_unavailable")
             return
-        principal = replace(principal, principal_id="operator-" + operator)
-        raw = self._body(MAX_AGENT_BODY if self.path == "/v1/agent" else MAX_BODY)
-        if raw is None:
-            return
-        if self.path == "/v1/agent":
-            # Attribute the outer access separately from the fixed loopback principal.
-            # Existing CONTROL gateway performs a second independent bearer
-            # check, operation allowlist, record ACL and audit.
+        principal = replace(principal, principal_id="operator-" + store.account.id)
+        save = request.pop("save", False)
+        if type(save) is not bool:
+            raise Refused("invalid_request")
+        operation = {"/v1/agent":"edge.agent", "/v1/snapshot":"edge.snapshot",
+                     "/v1/oracle/query":"edge.oracle.query"}[self.path]
+        if operation == "edge.oracle.query":
+            if set(request) != {"subject"} or not isinstance(request["subject"], str):
+                raise Refused("invalid_request")
+            request["subject"].encode()
+        elif request:
+            raise Refused("invalid_request")
+        if not self.server._inspections.acquire(blocking=False):
+            raise Refused("inspection_busy", 429)
+        try:
+            trace = store.start(operation, save)
+            outcome = "error"
+            status = 503
+            details = None
+            payload = _json({"ok": False, "error": "inspection_failed", "authority": "none"})
             try:
                 self.server.core_server.audit(
-                    principal=principal, request_id="edge.agent", operation="edge.agent",
-                    stage="started", outcome="pending", requested_resources=[],
-                )
-                conn = http.client.HTTPConnection(
-                    "127.0.0.1", self.server.core_server.server_port, timeout=5)
-                conn.request(
-                    "POST", "/v1/agent", body=raw,
-                    headers={"Host": "127.0.0.1", "Content-Type": "application/json",
-                             "Authorization": internal},
-                )
-                response = conn.getresponse()
-                payload = response.read(MAX_OUTPUT + 1)
-                status = response.status
-                conn.close()
-                if len(payload) > MAX_OUTPUT or not 200 <= status <= 499:
-                    raise EdgeError("invalid CONTROL gateway response")
+                    principal=principal, request_id=trace, operation=operation,
+                    stage="started", outcome="pending", requested_resources=[])
+                if operation == "edge.agent":
+                    conn = http.client.HTTPConnection("127.0.0.1",
+                                                      self.server.core_server.server_port, timeout=5)
+                    try:
+                        conn.request("POST", "/v1/agent", body=raw, headers={
+                            "Host":"127.0.0.1", "Content-Type":"application/json",
+                            "Authorization":internal})
+                        response = conn.getresponse()
+                        content = response.read(MAX_OUTPUT + 1)
+                        if len(content) > MAX_OUTPUT or not 200 <= response.status <= 499:
+                            raise EdgeError("invalid CONTROL gateway response")
+                        status, payload = response.status, content
+                        outcome = "ok" if status == 200 else "denied"
+                    finally:
+                        conn.close()
+                else:
+                    if operation == "edge.snapshot":
+                        result = inspect_components(self.server.core_server, self.server.config.vendor_root)
+                        result["world_persistence"] = "verified_ark_preservation_only"
+                    else:
+                        result = query_oracle(self.server.config.vendor_root, request["subject"])
+                    content = _json(result)
+                    if len(content) > MAX_OUTPUT:
+                        raise EdgeError("response too large")
+                    status, payload = 200, content
+                    outcome = "ok" if result.get("ok") else "partial"
+                    if save:
+                        details = {"request": request, "response": result}
                 self.server.core_server.audit(
-                    principal=principal, request_id="edge.agent", operation="edge.agent",
-                    stage="completed", outcome="ok" if status == 200 else "denied",
-                    requested_resources=[],
-                )
-                self._send(status, payload, "application/json; charset=utf-8")
-            except (OSError, TimeoutError, ValueError, http.client.HTTPException):
-                self._error(HTTPStatus.SERVICE_UNAVAILABLE, "control_unavailable")
-            return
-        try:
-            def no_duplicate(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-                row: dict[str, Any] = {}
-                for k, v in pairs:
-                    if k in row:
-                        raise EdgeError("duplicate JSON key")
-                    row[k] = v
-                return row
-            def no_constant(s: str) -> None:
-                raise EdgeError("nonfinite JSON forbidden")
-            request = json.loads(raw.decode("utf-8"),
-                                 object_pairs_hook=no_duplicate,
-                                 parse_constant=no_constant)
-            if not isinstance(request, dict):
-                raise EdgeError("request must be an object")
-            if self.path == "/v1/snapshot":
-                if request:
-                    raise EdgeError("snapshot accepts only {}")
-                operation = "edge.snapshot"
-            else:
-                if set(request) != {"subject"}:
-                    raise EdgeError("query requires only subject")
-                operation = "edge.oracle.query"
-            self.server.core_server.audit(
-                principal=principal, request_id=operation,
-                operation=operation, stage="started", outcome="pending",
-                requested_resources=[],
-            )
-        except (UnicodeDecodeError, json.JSONDecodeError, EdgeError, ValueError, OSError):
-            self._error(HTTPStatus.BAD_REQUEST, "invalid_request")
-            return
-        if not self.server._inspections.acquire(blocking=False):
-            self._error(HTTPStatus.TOO_MANY_REQUESTS, "inspection_busy")
-            return
-        success = False
-        result: dict[str, Any] = {}
-        try:
-            if operation == "edge.snapshot":
-                result = inspect_components(self.server.core_server,
-                                            self.server.config.vendor_root)
-                success = True  # partial is an honest inspection outcome
-            else:
-                result = query_oracle(self.server.config.vendor_root,
-                                      request["subject"])
-                success = True
-        except (EdgeError, OracleAdapterError, ValueError, OSError):
-            result = {"protocol": EDGE_PROTOCOL, "ok": False,
-                      "error": "inspection_failed", "authority": "none"}
+                    principal=principal, request_id=trace, operation=operation,
+                    stage="completed", outcome="ok" if outcome == "partial" else outcome,
+                    requested_resources=[])
+            except (OracleAdapterError, ValueError, OSError, http.client.HTTPException, RecursionError):
+                outcome = "error"
+                status = 503
+                details = None
+                payload = _json({"ok": False, "error": "inspection_failed", "authority": "none"})
+            store.finish(trace, outcome, details)
         finally:
             self.server._inspections.release()
-        try:
-            self.server.core_server.audit(
-                principal=principal, request_id=operation,
-                operation=operation, stage="completed",
-                outcome="ok" if success else "error", requested_resources=[],
-            )
-        except (ValueError, OSError):
-            self._error(HTTPStatus.SERVICE_UNAVAILABLE, "audit_unavailable")
-            return
-        self._reply(HTTPStatus.OK if success else HTTPStatus.SERVICE_UNAVAILABLE, result)
+        self._send(status, payload, "application/json; charset=utf-8")
 
 
 def run() -> None:
     config = EdgeConfig.from_environment()
+    # The runtime now holds the configuration. Keep gateway credentials out
+    # of any subsequent git or pinned NEXUS subprocess environment.
+    for name in ("QSOL_PERSISTENCE_KEY", "QSOL_GATEWAY_TOKEN_SHA256",
+                 "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY"):
+        os.environ.pop(name, None)
     # If a pin is missing or drifted, never start an internet-facing listener.
     verify_sources()
+    # Fail before cutover if the database cannot authenticate this deployment.
+    for delay in (0, 1, 3):
+        time.sleep(delay)
+        try:
+            if config.auth.ready():
+                print("QSOL PostgreSQL gateway proof verified", flush=True)
+                break
+        except AuthUnavailable:
+            pass
+    else:
+        raise EdgeError("persistence preflight failed")
     os.umask(0o077)
     config.control_root.mkdir(parents=True, mode=0o700, exist_ok=True)
     control = WebUIConfig(control_root=config.control_root,

@@ -21,7 +21,7 @@ from webui.common import WebUIConfig
 TOKEN = "fixture.signature." + "a" * 40
 ORIGIN = "https://edge.invalid"
 USER = "944be508-4322-4e13-afce-ad384c448477"
-AUTH = Supabase("https://" + "a" * 20 + ".supabase.co", "sb_publishable_" + "a" * 32)
+AUTH = Supabase("https://" + "a" * 20 + ".supabase.co", "sb_publishable_" + "a" * 32, "b" * 64)
 
 
 def free_port() -> int:
@@ -124,13 +124,14 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(remote["render_edge_preview"]["source"],
                          "deployment/edge.py")
         self.assertEqual(edge["status"], "deployment_verified_separately")
-        self.assertEqual(edge["security"]["authorization"], "public.qsol_current_operator")
+        self.assertEqual(edge["security"]["authorization"], "public.qsol_access")
         protected = {row["path"] for row in edge["public_endpoints"] if row["authentication"]}
         self.assertEqual(protected, {"/operator", "/auth/session", "/v1/snapshot",
-                                     "/v1/oracle/query", "/v1/agent"})
+                                     "/v1/oracle/query", "/v1/agent", "/workspace",
+                                     "/v1/workspace", "/v1/room", "/v1/arks"})
         self.assertIn("supabase/migrations/20261215114618_qsol_operator_access.sql",
                       core["documentation"])
-        self.assertFalse(edge["security"]["durable_multiuser"])
+        self.assertTrue(edge["security"]["durable_multiuser"])
         self.assertEqual(edge["public_endpoints"][2]["operations"],
                          ["control.health", "control.capabilities"])
         self.assertIn("PUBLIC_READONLY_INSPECTION != REMOTE_MUTATION",
@@ -179,21 +180,21 @@ class ConfigurationTests(unittest.TestCase):
     def test_publishable_config_only(self):
         for url in ("http://host", AUTH.url + "/other", AUTH.url + ".invalid", ""):
             with self.assertRaises(ValueError):
-                Supabase(url, AUTH.publishable_key)
+                Supabase(url, AUTH.publishable_key, AUTH.gateway_key)
         for key in ("", "sb_secret_" + "a" * 40, "eyJhbGciOi"):
             with self.assertRaises(ValueError):
-                Supabase(AUTH.url, key)
+                Supabase(AUTH.url, key, AUTH.gateway_key)
 
     def test_request_only_transmits_bearer_to_exact_rpc(self):
         with patch("deployment.supabase_auth.http.client.HTTPSConnection") as client:
             conn = client.return_value
             result = conn.getresponse.return_value
             result.status = 200
-            result.read.return_value = json.dumps(USER).encode()
-            self.assertEqual(AUTH.verify(TOKEN), USER)
+            result.read.return_value = json.dumps({"id":USER,"operator":True}).encode()
+            self.assertEqual(AUTH.verify(TOKEN).id, USER)
             client.assert_called_once_with(AUTH.url[8:], timeout=6)
             method, path, body, headers = conn.request.call_args.args
-            self.assertEqual((method, path, body), ("POST", "/rest/v1/rpc/qsol_current_operator", b"{}"))
+            self.assertEqual((method, path, body), ("POST", "/rest/v1/rpc/qsol_access", b"{}"))
             self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
             self.assertEqual(headers["apikey"], AUTH.publishable_key)
             conn.close.assert_called_once()
@@ -233,7 +234,10 @@ class ConfigurationTests(unittest.TestCase):
 
 class EdgeHTTPTests(unittest.TestCase):
     def setUp(self):
-        verifier = patch.object(Supabase, "_post", return_value=(200, json.dumps(USER).encode()))
+        verifier = patch.object(Supabase, "_post", return_value=(200, json.dumps({"id":USER,"operator":True}).encode()))
+        persistence = patch.object(Supabase, "persist", return_value={"trace": USER})
+        self.persist = persistence.start()
+        self.addCleanup(persistence.stop)
         self.post = verifier.start()
         self.addCleanup(verifier.stop)
         self.temp = tempfile.TemporaryDirectory()
@@ -296,7 +300,7 @@ class EdgeHTTPTests(unittest.TestCase):
 
     def login(self):
         code, body, headers = self.request("POST", "/auth/session", {}, origin=ORIGIN)
-        self.assertEqual((code, body), (200, {"ok": True}))
+        self.assertEqual((code, body), (200, {"ok": True, "operator": True}))
         cookie = headers["Set-Cookie"]
         for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=3600"):
             self.assertIn(flag, cookie)
@@ -324,6 +328,38 @@ class EdgeHTTPTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.post.return_value = (200, b"null")
         self.assertEqual(self.request("GET", "/operator", auth=False, extra=cookie)[0], 303)
+
+    def test_member_routes_cookie_binding_and_operator_revocation(self):
+        self.post.return_value = 200,json.dumps({"id":USER,"operator":False}).encode()
+        code, data, headers = self.request("POST","/auth/session",{},origin=ORIGIN)
+        self.assertEqual((code,data["operator"]), (200,False))
+        cookie = {"Cookie":headers["Set-Cookie"].split(";")[0]}
+        self.assertEqual(self.request("GET","/operator",auth=False,extra=cookie)[0],403)
+        self.assertEqual(self.request("GET","/workspace",auth=False,extra=cookie)[0],200)
+        for path in ("/v1/arks","/v1/snapshot","/v1/oracle/query","/v1/agent"):
+            self.assertEqual(self.request("POST",path,{})[0],403)
+        for path in ("/v1/arks","/v1/workspace","/v1/room"):
+            self.assertEqual(self.request("POST",path,{},auth=False)[0],401)
+        self.assertEqual(self.request("POST","/v1/workspace",{"action":"read"},
+                         auth=False,origin=ORIGIN,extra=cookie)[0],409)
+        self.persist.assert_not_called()
+        self.assertEqual(self.request("POST","/v1/room",{"action":"join"})[0],200)
+        self.persist.assert_called_once_with(TOKEN,"room.join",{})
+        self.persist.return_value = {"error":"revision_conflict"}
+        self.assertEqual(self.request("POST","/v1/workspace",
+                                     {"action":"save","notes":"x","revision":1})[0],409)
+
+    def test_persistent_audit_fails_closed_and_saves_only_by_opt_in(self):
+        with patch("deployment.edge.inspect_components",return_value={"ok":True}) as inspect:
+            self.persist.side_effect = AuthUnavailable
+            self.assertEqual(self.request("POST","/v1/snapshot",{})[0],503)
+            inspect.assert_not_called()
+            self.persist.side_effect = [{"trace":USER},AuthUnavailable()]
+            self.assertEqual(self.request("POST","/v1/snapshot",{})[0],503)
+            self.assertNotIn("details",self.persist.call_args.args[2])
+            self.persist.side_effect = None
+            self.assertEqual(self.request("POST","/v1/snapshot",{"save":True})[0],200)
+            self.assertIn("details",self.persist.call_args.args[2])
 
     def test_cookie_origin_and_logout(self):
         for path in ("/auth/session", "/auth/logout"):

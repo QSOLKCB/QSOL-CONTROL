@@ -84,7 +84,7 @@ The committed `examples/remote-gateway.loopback.json` is a synthetic shape refer
 
 The deployment-only composition `deployment/edge.py` calls the reviewed CONTROL remote Agent API on loopback and serves a **separate** operator page over Render-managed HTTPS. It source-pins the NEXUS, FED and ORACLE donor commits, and performs NEXUS discovery, FED SDK conformance, ORACLE read-only exact-subject queries and CONTROL health/capabilities. It neither rewrites the existing `qsol-control-remote-gateway/1` contract nor authorizes the local WebUI for remote use.
 
-Supabase Auth checks email and password. Each request for the operator page or an inspection also requires an active session and an approved UUID. Only the administrator manages this list. Operator membership persists in Supabase. Gateway sessions and audits use **ephemeral** Render storage. The reference gateway writes per-request audit records, but this cloud preview does **not** inherit a durable-audit or production multi-user claim. See `deployment/README.md` and `deployment/edge-contract.json`.
+Supabase Auth checks email and password. Each request for the operator page or an inspection also requires an active session and an approved UUID. Only the administrator manages this list. Operator membership persists in Supabase. Sessions and loopback audit files remain process-local. NEXUS-DB-001 stores gateway events in Supabase PostgreSQL. NEXUS-DB-002 gives confirmed human and AI accounts private workspaces and an opt-in shared room. NEXUS-DB-003 preserves verified native World Arks and tests recovery to a new target. See `deployment/README.md` and `deployment/edge-contract.json`.
 
 ## Native mobile reference clients
 
