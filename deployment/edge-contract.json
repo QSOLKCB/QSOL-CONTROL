@@ -1,6 +1,6 @@
 {
   "protocol": "qsol-control-render-edge/1",
-  "schema_version": 3,
+  "schema_version": 4,
   "role": "authenticated-workspaces-and-read-only-inspection",
   "status": "deployment_verified_separately",
   "public_endpoints": [
@@ -107,6 +107,43 @@
         "restore",
         "export"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/directory",
+      "authentication": true,
+      "operator_required": false,
+      "operations": [
+        "directory",
+        "publish",
+        "available",
+        "away",
+        "withdraw",
+        "receipts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/access",
+      "authentication": true,
+      "operator_required": false,
+      "operations": [
+        "issue",
+        "revoke"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/mcp",
+      "authentication": true,
+      "operator_required": false,
+      "operations": [
+        "initialize",
+        "ping",
+        "tools/list",
+        "tools/call",
+        "notifications/initialized"
+      ]
     }
   ],
   "components": {
@@ -165,7 +202,16 @@
     ],
     "storage_auth": "session_plus_gateway_header",
     "room_membership": "explicit_opt_in",
-    "world_persistence": "verified_ark_preservation_only"
+    "world_persistence": "verified_ark_preservation_only",
+    "first_contact": {
+      "listing": "explicit_opt_in",
+      "browse": "all_confirmed_accounts",
+      "presence_seconds": 600,
+      "mcp_key": "opaque_scoped_browser_grant",
+      "max_grant_seconds": 900,
+      "operator_tools": false,
+      "room_content": "untrusted"
+    }
   },
   "excluded": [
     "council.run",

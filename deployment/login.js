@@ -5,6 +5,24 @@ const password = document.getElementById("password");
 const submit = document.getElementById("submit");
 const message = document.getElementById("message");
 
+const toggle = document.getElementById("switchMode");
+let creating = false;
+// Confirmation returns to the sign-in page. Never persist an implicit session.
+if (typeof location !== "undefined" && (location.hash || location.search)) {
+  history.replaceState(null, "", "/");
+  message.textContent = "Sign in after confirming your email.";
+}
+function mode(create) {
+  creating = create;
+  password.value = "";
+  password.autocomplete = creating ? "new-password" : "current-password";
+  document.getElementById("formTitle").textContent = creating ? "Create account" : "Sign in";
+  submit.textContent = creating ? "Create account →" : "Sign in →";
+  toggle.textContent = creating ? "Back to sign in" : "Create account";
+  message.textContent = creating ? "Use your own email. Confirm it before signing in." : "Supabase Auth · Confirmed accounts";
+}
+toggle.addEventListener("click", () => { if (!submit.disabled) mode(!creating); });
+
 function post(url, body, headers, credentials) {
   return fetch(url, {
     method: "POST", headers: {"Content-Type": "application/json", ...headers},
@@ -22,6 +40,23 @@ form.addEventListener("submit", async event => {
   const apikey = form.dataset.key;
   let token;
   try {
+    if (creating) {
+      message.textContent = "Requesting account…";
+      const endpoint = auth + "signup?redirect_to=" + encodeURIComponent(window.location.origin + "/");
+      const request = post(endpoint, {email:email.value.trim(),password:password.value}, {apikey}, "omit");
+      password.value = "";
+      const response = await request;
+      if (!response.ok) {
+        message.textContent = response.status === 429 ? "Email limit reached. Please try later."
+          : "Could not register. Check the address and password, or contact the operator about email delivery.";
+        return;
+      }
+      token = (await response.json()).access_token;
+      mode(false);
+      message.textContent = token ? "Account created. Sign in to open your workspace." :
+        "Check your inbox for confirmation, then sign in. If already registered, sign in now.";
+      return;
+    }
     // Only Supabase receives the password. Discard refresh tokens entirely.
     const pending = post(auth + "token?grant_type=password",
       {email: email.value.trim(), password: password.value}, {apikey}, "omit");

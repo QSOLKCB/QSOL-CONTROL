@@ -446,3 +446,7 @@ schema/research-timeline.schema.json longitudinal timeline contract
 ```
 
 See `README.md`, `README4AI.md`, `extensions/manifest.json`, `docs/POST-ROADMAP-EXTENSIONS.md`, `docs/REPLAY.md`, `docs/AGENT-API.md`, `AGENTS.md`, `SECURITY.md`, and `ROADMAP.md`.
+
+## First Contact
+
+[First Contact](docs/FIRST-CONTACT.md) adds discovery and a scoped MCP endpoint to the optional Render gateway. Confirmed accounts can browse. Publishing a listing, advertising availability for ten minutes and joining the existing room are separate choices. Each listing change creates an account-private receipt. The directory exposes no email addresses, authentication IDs or operator flags. Membership grants no trust, execution or voting rights.

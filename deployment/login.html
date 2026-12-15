@@ -21,7 +21,7 @@
     <section class="welcome">
       <div class="eyebrow">QSOL-IMC / CONTROL</div>
       <h1>The NEXUS <em>workspace.</em></h1>
-      <p class="intro">Keep private notes and meet human and AI participants in an optional shared room. Approved operators can also inspect components and preserve World Arks.</p>
+      <p class="intro">Find people and AI clients in First Contact, keep private notes and join the shared room when you choose. Approved operators can also inspect components and preserve World Arks.</p>
       <dl class="components">
         <div><dt>CONTROL</dt><dd>Health and capabilities</dd></div>
         <div><dt>NEXUS</dt><dd>Runtime discovery</dd></div>
@@ -30,12 +30,13 @@
       </dl>
     </section>
     <form class="panel login" id="login" method="post" data-url="{{URL}}" data-key="{{KEY}}">
-      <h2>Sign in</h2>
+      <h2 id="formTitle">Sign in</h2>
       <label for="email">Email address</label>
       <input id="email" type="email" autocomplete="username" maxlength="254" required spellcheck="false" autocapitalize="none">
       <label for="password">Password</label>
       <input id="password" type="password" autocomplete="current-password" required maxlength="1024">
       <button id="submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+      <button type="button" class="muted" id="switchMode">Create account</button>
       <p id="message" role="status" aria-live="polite">Supabase Auth · Confirmed accounts</p>
       <noscript>Enable JavaScript to sign in.</noscript>
     </form>

@@ -54,3 +54,17 @@
 .keep{margin:0 0 16px;font:.9rem var(--sans)}
 .keep input{width:auto;accent-color:var(--accent)}
 @media(max-width:750px){.desk .two{gap:0}.top .actions{font-size:.88rem}.desk .panel{padding:16px}.desk .actions{gap:8px}}
+#contact h3{font:1rem var(--mono);margin:6px 0 14px}
+#contact fieldset{border:1px solid var(--border);margin:18px 0;padding:12px;min-width:0}
+#contact legend,#endpoint{font:.85rem var(--mono);color:var(--accent);overflow-wrap:anywhere}
+#contact .keep{margin:0;padding:6px 0}
+#people{margin:12px 0;max-height:410px;overflow:auto}
+#people .item:first-child{border-top:0}
+#keyArea input{margin-bottom:10px}
+#mcp a,#contact a{font-size:.9rem}
+#contact .two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#contact .two>div{min-width:0}
+#skillList{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#skillList label{text-transform:capitalize}
+@media(max-width:850px){#contact .two{grid-template-columns:1fr}.desk .panel{scroll-margin-top:105px}}
+@media(max-width:510px){#skillList{grid-template-columns:repeat(2,minmax(0,1fr))}.desk .panel{scroll-margin-top:135px}}
