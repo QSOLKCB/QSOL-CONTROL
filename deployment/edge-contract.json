@@ -1,8 +1,8 @@
 {
   "protocol": "qsol-control-render-edge/1",
-  "schema_version": 1,
+  "schema_version": 2,
   "role": "source-pinned-authenticated-readonly-inspection",
-  "status": "implemented_source_not_deployed",
+  "status": "deployment_verified_separately",
   "public_endpoints": [
     {
       "method": "GET",
@@ -14,7 +14,7 @@
       "method": "GET",
       "path": "/",
       "authentication": false,
-      "claim": "operator UI only"
+      "claim": "Supabase sign-in only"
     },
     {
       "method": "POST",
@@ -40,6 +40,24 @@
       "operations": [
         "edge.oracle.query"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/auth/session",
+      "authentication": true,
+      "claim": "operator session exchange, exact origin"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/logout",
+      "authentication": false,
+      "claim": "clear own handle, exact origin, revoke current session if present"
+    },
+    {
+      "method": "GET",
+      "path": "/operator",
+      "authentication": true,
+      "claim": "operator page, verified session cookie"
     }
   ],
   "components": {
@@ -71,8 +89,6 @@
     "tls": "render-managed-edge",
     "forwarded_https_required": true,
     "credential_in_source": false,
-    "token_secret_in_browser": "tab-memory-only",
-    "bearer_config": "sha256-digest-only",
     "cors": false,
     "host_allowlist": true,
     "origin_check": true,
@@ -80,7 +96,17 @@
     "network_destination_override": false,
     "request_limit": "process-local",
     "free_audit": "ephemeral",
-    "durable_multiuser": false
+    "durable_multiuser": false,
+    "authentication": "supabase_auth",
+    "authorization": "public.qsol_current_operator",
+    "private_table": "qsol_private.operators",
+    "session_check": "active_session_and_confirmed_user_each_request",
+    "cookie": "__Host-qsol-session; Secure; HttpOnly; SameSite=Strict; Path=/",
+    "server_state": "opaque_handle_to_access_token_memory_only",
+    "max_session_seconds": 3600,
+    "refresh_token_persisted": false,
+    "loopback_bearer": "random_per_process",
+    "shared_operator_bearer": false
   },
   "excluded": [
     "council.run",

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Sign in · QSOL / NEXUS</title>
+  <link rel="stylesheet" href="/operator.css">
+  <script src="/login.js" defer></script>
+</head>
+<body class="entry">
+  <a class="skip" href="#email">Skip to sign in</a>
+  <header class="top">
+    <div class="container top-inner">
+      <a class="brand" href="https://qsolkcb.github.io/QSOL-NEXUS/" rel="noopener noreferrer">◇ QSOL<span>/</span>NEXUS</a>
+      <span class="rail">CONTROL · READ-ONLY</span>
+    </div>
+  </header>
+  <main class="container entry-main">
+    <section class="welcome">
+      <div class="eyebrow">QSOL-IMC / CONTROL</div>
+      <h1>The operator <em>gateway.</em></h1>
+      <p class="intro">Sign in to inspect the four pinned components and query the ORACLE ledger. Only approved operators have access.</p>
+      <dl class="components">
+        <div><dt>CONTROL</dt><dd>Health and capabilities</dd></div>
+        <div><dt>NEXUS</dt><dd>Runtime discovery</dd></div>
+        <div><dt>FED</dt><dd>SDK conformance</dd></div>
+        <div><dt>ORACLE</dt><dd>Evidence lookup</dd></div>
+      </dl>
+    </section>
+    <form class="panel login" id="login" method="post" data-url="{{URL}}" data-key="{{KEY}}">
+      <h2>Operator sign in</h2>
+      <label for="email">Email address</label>
+      <input id="email" type="email" autocomplete="username" maxlength="254" required spellcheck="false" autocapitalize="none">
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required maxlength="1024">
+      <button id="submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+      <p id="message" role="status" aria-live="polite">Supabase Auth · Approved accounts only</p>
+      <noscript>Enable JavaScript to sign in.</noscript>
+    </form>
+  </main>
+  <footer class="container foot"><a href="https://qsolkcb.github.io/QSOL-NEXUS/" rel="noopener noreferrer">← PUBLIC OBSERVATORY</a><a href="https://github.com/QSOLKCB/QSOL-CONTROL" rel="noopener noreferrer">SOURCE ↗</a></footer>
+</body>
+</html>

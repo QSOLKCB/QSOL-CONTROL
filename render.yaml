@@ -1,5 +1,4 @@
-# Deploy only after exact-head review/merge and setting the operator digest.
-# Does not mutate the suspended AFTER//ZERO service.
+# Existing services need both variables saved before their first Auth deploy.
 services:
   - type: web
     name: qsol-control-edge
@@ -13,5 +12,7 @@ services:
     envVars:
       - key: PYTHONDONTWRITEBYTECODE
         value: "1"
-      - key: QSOL_GATEWAY_TOKEN_SHA256
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
