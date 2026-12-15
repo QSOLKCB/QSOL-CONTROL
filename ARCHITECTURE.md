@@ -127,6 +127,10 @@ REMOTE_GATEWAY != REMOTE_WEBUI
 REMOTE_ACCESS != EPISTEMIC_PRIVILEGE
 ```
 
+### Render inspection gateway
+
+The public observatory links to the gateway. Only the Render sign-in page contacts Supabase Auth. The browser exchanges a Supabase access token for an opaque HttpOnly handle. The server checks the token with the project's Data API on every protected request. Row-level security restricts the result to the current operator with a live session. A fresh process-local bearer authenticates the separate CONTROL loopback connection. No Supabase credentials enter CONTROL, NEXUS, FED or ORACLE. The private operator list grants read-only inspection and no federation membership.
+
 ### Optional external consensus extension
 
 `qsol-control-consensus-adapter/1` does not embed Raft/Paxos or mutate CONTROL storage directly. It accepts only fully validated known CONTROL mutation intents, binds them to the expected current store fingerprint, delegates quorum formation to an external provider, bounds provider stdout/stderr while the child is running, validates the returned receipt, and performs a second provider receipt-verification call.

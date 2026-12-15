@@ -393,7 +393,7 @@ See [`EXTENSIONS.md`](EXTENSIONS.md), [`extensions/manifest.json`](extensions/ma
 
 ## Optional Render read-only inspection edge (development preview)
 
-The `deployment/` overlay composes **pinned** NEXUS, FED and ORACLE sources with CONTROL's existing authenticated Agent API gateway. It supports real NEXUS operation discovery, FED SDK conformance, ORACLE exact-subject read-only queries and CONTROL health/capabilities. It serves a separate operator page, **not** the loopback WebUI. The Free Render example has **ephemeral audit storage** and is not a production deployment.
+The `deployment/` overlay composes **pinned** NEXUS, FED and ORACLE sources with CONTROL's existing authenticated Agent API gateway. It supports real NEXUS operation discovery, FED SDK conformance, ORACLE exact-subject read-only queries and CONTROL health/capabilities. It serves a separate operator page, **not** the loopback WebUI. The [operator sign-in](https://qsol-control-edge.onrender.com/) uses Supabase email and password. The gateway checks the active session and an administrator-managed operator list on every protected request. GitHub Pages stays public. Render's free instance has **ephemeral audit storage**.
 
 There is no new Council execution, WorldStore mutation, FED peer networking, ORACLE append, CONTROL storage write or provider credential handling. See [deployment/README.md](deployment/README.md), [deployment/edge-contract.json](deployment/edge-contract.json) and [render.yaml](render.yaml).
 

@@ -1,7 +1,6 @@
 """Adversarial tests for the optional Render edge and CONTROL's real auth gateway."""
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import socket
@@ -13,13 +12,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deployment import pinned_sources
+from deployment.supabase_auth import COOKIE, AuthUnavailable, Supabase, Sessions
 from api.remote_http import build_server
 from deployment.edge import EdgeConfig, EdgeError, EdgeServer, _internal_config
 from deployment.pinned_sources import PINS, pins
 from webui.common import WebUIConfig
 
-TOKEN = "fixture-only-not-a-secret-" + "a" * 40
-DIGEST = "sha256:" + hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()
+TOKEN = "fixture.signature." + "a" * 40
+ORIGIN = "https://edge.invalid"
+USER = "944be508-4322-4e13-afce-ad384c448477"
+AUTH = Supabase("https://" + "a" * 20 + ".supabase.co", "sb_publishable_" + "a" * 32)
 
 
 def free_port() -> int:
@@ -116,12 +118,18 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(machine["optional_extensions"]["render_readonly_edge"]["protocol"],
                          "qsol-control-render-edge/1")
         self.assertEqual(extensions["extensions"]["render_readonly_edge"]["status"],
-                         "implemented-source-not-deployed")
+                         "deployment-verified-separately")
         self.assertIn("render_readonly_authenticated_operator_preview",
                       extension_bootstrap["extension_surfaces"])
         self.assertEqual(remote["render_edge_preview"]["source"],
                          "deployment/edge.py")
-        self.assertEqual(edge["status"], "implemented_source_not_deployed")
+        self.assertEqual(edge["status"], "deployment_verified_separately")
+        self.assertEqual(edge["security"]["authorization"], "public.qsol_current_operator")
+        protected = {row["path"] for row in edge["public_endpoints"] if row["authentication"]}
+        self.assertEqual(protected, {"/operator", "/auth/session", "/v1/snapshot",
+                                     "/v1/oracle/query", "/v1/agent"})
+        self.assertIn("supabase/migrations/20261215114618_qsol_operator_access.sql",
+                      core["documentation"])
         self.assertFalse(edge["security"]["durable_multiuser"])
         self.assertEqual(edge["public_endpoints"][2]["operations"],
                          ["control.health", "control.capabilities"])
@@ -168,14 +176,49 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual((source / "__main__.py").read_text(), "pass\\n".replace("\\n", "\n"))
             self.assertEqual([p.name for p in source.iterdir()], ["__main__.py"])
 
+    def test_publishable_config_only(self):
+        for url in ("http://host", AUTH.url + "/other", AUTH.url + ".invalid", ""):
+            with self.assertRaises(ValueError):
+                Supabase(url, AUTH.publishable_key)
+        for key in ("", "sb_secret_" + "a" * 40, "eyJhbGciOi"):
+            with self.assertRaises(ValueError):
+                Supabase(AUTH.url, key)
+
+    def test_request_only_transmits_bearer_to_exact_rpc(self):
+        with patch("deployment.supabase_auth.http.client.HTTPSConnection") as client:
+            conn = client.return_value
+            result = conn.getresponse.return_value
+            result.status = 200
+            result.read.return_value = json.dumps(USER).encode()
+            self.assertEqual(AUTH.verify(TOKEN), USER)
+            client.assert_called_once_with(AUTH.url[8:], timeout=6)
+            method, path, body, headers = conn.request.call_args.args
+            self.assertEqual((method, path, body), ("POST", "/rest/v1/rpc/qsol_current_operator", b"{}"))
+            self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
+            self.assertEqual(headers["apikey"], AUTH.publishable_key)
+            conn.close.assert_called_once()
+            conn.request.side_effect = TimeoutError
+            with self.assertRaises(AuthUnavailable):
+                AUTH.verify(TOKEN)
+
+    def test_session_lifetime_and_rotation(self):
+        sessions = Sessions()
+        with patch("deployment.supabase_auth.time.monotonic", return_value=10):
+            first = sessions.create(TOKEN, None)
+            second = sessions.create(TOKEN, first)
+            self.assertIsNone(sessions.lookup(first))
+            self.assertEqual(sessions.lookup(second), TOKEN)
+        with patch("deployment.supabase_auth.time.monotonic", return_value=3610):
+            self.assertIsNone(sessions.lookup(second))
+
     def test_configuration_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             common = dict(public_host="edge.invalid", port=10000,
-                          control_port=18081, token_sha256=DIGEST,
+                          control_port=18081, auth=AUTH,
                           control_root=Path(temp))
             EdgeConfig(**common)
             bad = dict(common)
-            bad["token_sha256"] = "short"
+            bad["auth"] = None
             with self.assertRaises(EdgeError):
                 EdgeConfig(**bad)
             bad = dict(common)
@@ -190,6 +233,9 @@ class ConfigurationTests(unittest.TestCase):
 
 class EdgeHTTPTests(unittest.TestCase):
     def setUp(self):
+        verifier = patch.object(Supabase, "_post", return_value=(200, json.dumps(USER).encode()))
+        self.post = verifier.start()
+        self.addCleanup(verifier.stop)
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         port = free_port()
@@ -197,14 +243,14 @@ class EdgeHTTPTests(unittest.TestCase):
             public_host="edge.invalid",
             port=10000,
             control_port=port,
-            token_sha256=DIGEST,
+            auth=AUTH,
             control_root=root / "store",
             vendor_root=root / "no-vendor",
         )
         self.core = build_server(_internal_config(config), WebUIConfig(control_root=config.control_root))
         self.edge = EdgeServer(config, self.core, address=("127.0.0.1", 0))
-        self.core_thread = threading.Thread(target=self.core.serve_forever, daemon=True)
-        self.edge_thread = threading.Thread(target=self.edge.serve_forever, daemon=True)
+        self.core_thread = threading.Thread(target=self.core.serve_forever, args=(0.03,), daemon=True)
+        self.edge_thread = threading.Thread(target=self.edge.serve_forever, args=(0.03,), daemon=True)
         self.core_thread.start()
         self.edge_thread.start()
 
@@ -247,6 +293,90 @@ class EdgeHTTPTests(unittest.TestCase):
         except json.JSONDecodeError:
             content = body
         return status, content, response_headers
+
+    def login(self):
+        code, body, headers = self.request("POST", "/auth/session", {}, origin=ORIGIN)
+        self.assertEqual((code, body), (200, {"ok": True}))
+        cookie = headers["Set-Cookie"]
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=3600"):
+            self.assertIn(flag, cookie)
+        self.assertNotIn(TOKEN, cookie)
+        self.assertTrue(cookie.startswith(COOKIE + "="))
+        return {"Cookie": cookie.split(";")[0]}
+
+    def test_public_login_and_protected_page(self):
+        code, page, headers = self.request("GET", "/", auth=False)
+        self.assertEqual(code, 200)
+        self.assertIn(AUTH.url.encode(), page)
+        self.assertIn(AUTH.publishable_key.encode(), page)
+        self.assertIn(AUTH.url + "/auth/v1/", headers["Content-Security-Policy"])
+        self.assertNotIn(b"Inspect all four", page)
+        self.assertNotIn(self.edge.config.loopback_token.encode(), page)
+        for path in ("/operator", "/operator?tracking=yes"):
+            code, _, headers = self.request("GET", path, auth=False)
+            self.assertEqual((code, headers["Location"]), (303, "/"))
+        self.assertEqual(self.request("GET", "/operator.html", auth=False)[0], 404)
+        cookie = self.login()
+        code, page, headers = self.request("GET", "/operator", auth=False, extra=cookie)
+        self.assertEqual(code, 200)
+        self.assertIn(b"Inspect all four", page)
+        self.assertNotIn(AUTH.url, headers["Content-Security-Policy"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.post.return_value = (200, b"null")
+        self.assertEqual(self.request("GET", "/operator", auth=False, extra=cookie)[0], 303)
+
+    def test_cookie_origin_and_logout(self):
+        for path in ("/auth/session", "/auth/logout"):
+            self.assertEqual(self.request("POST", path, {})[0], 403)
+            self.assertEqual(self.request("POST", path, {}, origin="https://other.invalid")[0], 403)
+            self.assertEqual(self.request("POST", path + "?id=a", {}, origin=ORIGIN)[0], 404)
+        self.assertEqual(self.request("POST", "/auth/session", {}, auth=False, origin=ORIGIN)[0], 401)
+        self.assertEqual(self.request("POST", "/auth/session", {"user_id": USER}, origin=ORIGIN)[0], 400)
+        cookie = self.login()
+        def post(path, origin=ORIGIN, extra=cookie):
+            return self.request("POST", path, {}, auth=False, origin=origin, extra=extra)
+        self.assertEqual(post("/v1/snapshot", None)[0], 403)
+        self.assertEqual(post("/v1/snapshot", extra={**cookie, "Authorization": "Bearer invalid"})[0], 401)
+        self.assertEqual(post("/v1/snapshot")[0], 200)
+        self.post.return_value = (204, b"")
+        code, result, headers = post("/auth/logout")
+        self.post.assert_called_with("/auth/v1/logout?scope=local", TOKEN)
+        self.assertTrue(result["revoked"])
+        self.assertIn("Max-Age=0", headers["Set-Cookie"])
+        self.assertEqual(post("/v1/snapshot")[0], 401)
+        self.assertEqual(self.request("GET", "/operator", auth=False, extra=cookie)[0], 303)
+
+    def test_revocation_outage_and_local_logout(self):
+        cookie = self.login()
+        for path in ("/v1/snapshot", "/v1/agent", "/v1/oracle/query"):
+            for status, raw, expected in ((200, b"null", 403), (401, b"", 401),
+                                          (503, b"", 503), (302, b"", 503),
+                                          (200, b'{"user":"owner"}', 503),
+                                          (200, b"0"*512, 503)):
+                self.post.return_value = (status, raw)
+                self.assertEqual(self.request("POST", path, {}, origin=ORIGIN,
+                                              auth=False, extra=cookie)[0], expected)
+        self.assertEqual(self.request("GET", "/operator", auth=False, extra=cookie)[0], 503)
+        self.post.side_effect = AuthUnavailable
+        code, result, _ = self.request("POST", "/auth/logout", {}, auth=False,
+                                       origin=ORIGIN, extra=cookie)
+        self.assertEqual((code, result["revoked"]), (200, False))
+        self.assertEqual(self.request("GET", "/operator", auth=False, extra=cookie)[0], 303)
+
+    def test_no_shared_token_or_anonymous_access_to_apis(self):
+        for path in ("/v1/snapshot", "/v1/agent", "/v1/oracle/query"):
+            for bearer in ("", "Bearer " + "x" * 64, "Bearer " + self.edge.config.loopback_token):
+                self.assertEqual(self.request("POST", path, {}, auth=False,
+                                              extra={"Authorization": bearer})[0], 401)
+        self.post.assert_not_called()
+        self.assertIsNone(self.core.authenticate("Bearer " + TOKEN))
+
+    def test_audit_contains_operator_but_no_credentials(self):
+        self.assertEqual(self.request("POST", "/v1/snapshot", {})[0], 200)
+        records = "".join(p.read_text() for p in self.core.audit_dir.glob("*.json"))
+        self.assertIn("operator-" + USER, records)
+        for value in (TOKEN, self.edge.config.loopback_token, AUTH.publishable_key):
+            self.assertNotIn(value, records)
 
     def test_anonymous_requests_cannot_spend_operator_quota(self):
         # Requests arrive on one proxy socket IP, so socket-IP limiting must

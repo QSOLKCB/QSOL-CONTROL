@@ -11,7 +11,7 @@ NOT a remote NEXUS Council or FED networking deployment. No persistent world.
 from __future__ import annotations
 
 import argparse
-import hmac
+import secrets
 import http.client
 import importlib.util
 import json
@@ -21,25 +21,26 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from adapters.nexus import NexusCouncilAdapter, NexusAdapterError
 from adapters.oracle import OracleAdapter, OracleAdapterError
 from api.remote_http import (
     RemoteGatewayConfig, RemotePrincipal, RemoteRecordAccess,
-    build_server,
+    build_server, token_digest,
+)
+from deployment.supabase_auth import (
+    BEARER, COOKIE, LIFETIME, AccessDenied, AuthUnavailable, Sessions, Supabase,
 )
 from webui.common import WebUIConfig
 from deployment.pinned_sources import PINS, VENDOR, pins, verify_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 EDGE_PROTOCOL = "qsol-control-render-edge/1"
-SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 MAX_BODY = 4096
 MAX_AGENT_BODY = 16384
@@ -58,7 +59,9 @@ class EdgeConfig:
     public_host: str
     port: int
     control_port: int
-    token_sha256: str
+    auth: Supabase
+    loopback_token: str = field(default_factory=lambda: secrets.token_urlsafe(48),
+                                init=False, repr=False)
     control_root: Path
     require_forwarded_https: bool = True
     vendor_root: Path = VENDOR
@@ -74,8 +77,8 @@ class EdgeConfig:
             raise EdgeError("loopback port out of range")
         if self.port == self.control_port:
             raise EdgeError("loopback and public port must differ")
-        if not isinstance(self.token_sha256, str) or SHA256_RE.fullmatch(self.token_sha256) is None:
-            raise EdgeError("operator token SHA-256 digest missing or malformed")
+        if not isinstance(self.auth, Supabase):
+            raise EdgeError("Supabase Auth configuration required")
         if type(self.require_forwarded_https) is not bool:
             raise EdgeError("HTTPS edge policy must be explicit")
         if not isinstance(self.control_root, Path) or not self.control_root.is_absolute():
@@ -92,7 +95,8 @@ class EdgeConfig:
             public_host=hostname,
             port=port,
             control_port=local_port,
-            token_sha256=os.environ.get("QSOL_GATEWAY_TOKEN_SHA256", ""),
+            auth=Supabase(os.environ.get("SUPABASE_URL", ""),
+                          os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")),
             control_root=Path(os.environ.get("QSOL_EDGE_CONTROL_ROOT", "/tmp/qsol-edge-control")),
         )
 
@@ -254,7 +258,7 @@ def _internal_config(config: EdgeConfig) -> RemoteGatewayConfig:
         principals=(
             RemotePrincipal(
                 principal_id="render-readonly",
-                token_sha256=config.token_sha256,
+                token_sha256=token_digest(config.loopback_token),
                 caller_kind="human",
                 caller_id="edge-readonly",
                 allowed_operations=frozenset({"control.health", "control.capabilities"}),
@@ -280,6 +284,8 @@ class EdgeServer(ThreadingHTTPServer):
         super().__init__(address or ("0.0.0.0", config.port), EdgeHandler)
         self.config = config
         self.core_server = core_server
+        self.sessions = Sessions()
+        self._auth_slots = threading.BoundedSemaphore(8)
         self._slots = threading.BoundedSemaphore(MAX_THREADS)
         self._quota_lock = threading.Lock()
         self._quotas: dict[str, tuple[float, int]] = {}
@@ -339,12 +345,19 @@ class EdgeHandler(BaseHTTPRequestHandler):
         # Never log request paths/headers/body or bearer credentials.
         return
 
-    def _send(self, status: int, data: bytes, content_type: str) -> None:
+    def _send(self, status: int, data: bytes, content_type: str, *,
+              cookie: str | None = None, login_redirect: bool = False) -> None:
         if len(data) > MAX_OUTPUT:
             data = _json({"protocol": EDGE_PROTOCOL, "ok": False,
                           "error": "response_limit"})
             status, content_type = 503, "application/json; charset=utf-8"
         self.send_response(status)
+        if cookie is not None:
+            age = LIFETIME if cookie else 0
+            self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Max-Age={age}; "
+                             "Path=/; Secure; HttpOnly; SameSite=Strict")
+        if login_redirect:
+            self.send_header("Location", "/")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -352,9 +365,12 @@ class EdgeHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        connect = "connect-src 'self'"
+        if self.path.partition("?")[0] in ("/", "/index.html"):
+            connect += " " + self.server.config.auth.url + "/auth/v1/"
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'self'; style-src 'self'; "
-                         "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                         f"{connect}; base-uri 'none'; form-action 'none'; "
                          "frame-ancestors 'none'; object-src 'none'")
         self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header("Connection", "close")
@@ -390,11 +406,55 @@ class EdgeHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _principal(self):
+    def _handle(self) -> str | None:
+        values = [item.strip().partition("=")[2]
+                  for header in self.headers.get_all("Cookie", [])
+                  for item in header.split(";") if item.strip().startswith(COOKIE + "=")]
+        if len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{43}", values[0]):
+            return values[0]
+        return None
+
+    def _bearer(self) -> str | None:
         values = self.headers.get_all("Authorization", [])
-        if len(values) != 1:
-            return None
-        return self.server.core_server.authenticate(values[0])
+        if len(values) == 1 and 32 <= len(values[0]) <= 8192:
+            match = BEARER.fullmatch(values[0])
+            if match:
+                return match.group(1)
+        return None
+
+    def _verify(self, token: str | None) -> str:
+        if token is None:
+            raise AccessDenied(401)
+        if not self.server._auth_slots.acquire(blocking=False):
+            raise AuthUnavailable
+        try:
+            return self.server.config.auth.verify(token)
+        finally:
+            self.server._auth_slots.release()
+
+    def _session_request(self) -> None:
+        raw = self._body(MAX_BODY)
+        if raw is None:
+            return
+        if raw.strip() != b"{}":
+            self._error(400, "invalid_request")
+            return
+        previous = self._handle()
+        if self.path == "/auth/logout":
+            token = self.server.sessions.lookup(previous, remove=True)
+            # Revoke the browser handle first, even if Supabase is offline.
+            revoked = token is None or self.server.config.auth.logout(token)
+            self._send(200, _json({"ok": True, "revoked": revoked}),
+                       "application/json; charset=utf-8", cookie="")
+            return
+        token = self._bearer()
+        operator = self._verify(token)
+        if not self.server.admit(operator):
+            self._error(429, "rate_limited")
+            return
+        handle = self.server.sessions.create(token, previous)
+        self._send(200, _json({"ok": True}), "application/json; charset=utf-8",
+                   cookie=handle)
 
     def _body(self, maximum: int) -> bytes | None:
         if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Encoding"):
@@ -403,6 +463,9 @@ class EdgeHandler(BaseHTTPRequestHandler):
         lengths = self.headers.get_all("Content-Length", [])
         if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
             self._error(HTTPStatus.BAD_REQUEST, "length_required")
+            return None
+        if len(lengths[0]) > 10:
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body_too_large")
             return None
         length = int(lengths[0])
         if length > maximum:
@@ -430,7 +493,7 @@ class EdgeHandler(BaseHTTPRequestHandler):
         # /?utm_source=chatgpt.com. Match only the parsed path for public
         # static GETs; never interpret query parameters as routing authority.
         # POST remains exact-path and rejects query parameters.
-        path = urlsplit(self.path).path
+        path = self.path.partition("?")[0]
         # Render's own health probes may use an internal HTTP hop without
         # Forwarded-Proto. This exact fixed response contains no private state.
         if path == "/healthz":
@@ -448,9 +511,23 @@ class EdgeHandler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self._send(HTTPStatus.NO_CONTENT, b"", "image/x-icon")
             return
+        if path == "/operator":
+            handle = self._handle()
+            try:
+                self._verify(self.server.sessions.lookup(handle))
+            except AccessDenied:
+                self.server.sessions.lookup(handle, remove=True)
+                self._send(303, b"", "text/plain", cookie="" if handle else None,
+                           login_redirect=True)
+                return
+            except AuthUnavailable:
+                self._send(503, b"Cannot verify session. Please retry.", "text/plain")
+                return
         paths = {
-            "/": ("operator.html", "text/html; charset=utf-8"),
-            "/index.html": ("operator.html", "text/html; charset=utf-8"),
+            "/": ("login.html", "text/html; charset=utf-8"),
+            "/index.html": ("login.html", "text/html; charset=utf-8"),
+            "/operator": ("operator.html", "text/html; charset=utf-8"),
+            "/login.js": ("login.js", "text/javascript; charset=utf-8"),
             "/operator.css": ("operator.css", "text/css; charset=utf-8"),
             "/operator.js": ("operator.js", "text/javascript; charset=utf-8"),
         }
@@ -463,36 +540,67 @@ class EdgeHandler(BaseHTTPRequestHandler):
         except OSError:
             self._error(HTTPStatus.SERVICE_UNAVAILABLE, "asset_missing")
             return
+        if filename == "login.html":
+            # Both substitutions are strictly alphabet-checked at startup.
+            auth = self.server.config.auth
+            data = data.replace(b"{{URL}}", auth.url.encode("ascii"))
+            data = data.replace(b"{{KEY}}", auth.publishable_key.encode("ascii"))
         self._send(HTTPStatus.OK, data, typ)
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._policy():
             return
-        if self.path not in {"/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
+        session_route = self.path in {"/auth/session", "/auth/logout"}
+        if not session_route and self.path not in {"/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
             self._error(HTTPStatus.NOT_FOUND, "not_found")
             return
-        principal = self._principal()
-        if principal is None:
-            self._error(HTTPStatus.UNAUTHORIZED, "auth_required")
+        # Cookie requests and login/logout must come from this exact origin.
+        # An explicit bearer is always checked independently, never via fallback.
+        has_bearer = "Authorization" in self.headers
+        cookie_auth = not has_bearer and self._handle() is not None
+        if (session_route or cookie_auth) and "Origin" not in self.headers:
+            self._error(403, "origin_required")
             return
-        # Authenticate with CONTROL before charging this principal's quota.
-        # Sharing a Render proxy socket cannot consume other principals' quota.
-        if not self.server.admit(principal.principal_id):
+        try:
+            if session_route:
+                self._session_request()
+                return
+            token = self._bearer() if has_bearer else self.server.sessions.lookup(self._handle())
+            operator = self._verify(token)
+        except AccessDenied as exc:
+            self._error(exc.status, "auth_required" if exc.status == 401 else "operator_required")
+            return
+        except AuthUnavailable:
+            self._error(503, "auth_unavailable")
+            return
+        if not self.server.admit(operator):
             self._error(HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
             return
+        # Only a per-process random credential may cross the CONTROL boundary.
+        internal = "Bearer " + self.server.config.loopback_token
+        principal = self.server.core_server.authenticate(internal)
+        if principal is None:
+            self._error(503, "control_unavailable")
+            return
+        principal = replace(principal, principal_id="operator-" + operator)
         raw = self._body(MAX_AGENT_BODY if self.path == "/v1/agent" else MAX_BODY)
         if raw is None:
             return
         if self.path == "/v1/agent":
+            # Attribute the outer access separately from the fixed loopback principal.
             # Existing CONTROL gateway performs a second independent bearer
             # check, operation allowlist, record ACL and audit.
             try:
+                self.server.core_server.audit(
+                    principal=principal, request_id="edge.agent", operation="edge.agent",
+                    stage="started", outcome="pending", requested_resources=[],
+                )
                 conn = http.client.HTTPConnection(
                     "127.0.0.1", self.server.core_server.server_port, timeout=5)
                 conn.request(
                     "POST", "/v1/agent", body=raw,
                     headers={"Host": "127.0.0.1", "Content-Type": "application/json",
-                             "Authorization": self.headers["Authorization"]},
+                             "Authorization": internal},
                 )
                 response = conn.getresponse()
                 payload = response.read(MAX_OUTPUT + 1)
@@ -500,8 +608,13 @@ class EdgeHandler(BaseHTTPRequestHandler):
                 conn.close()
                 if len(payload) > MAX_OUTPUT or not 200 <= status <= 499:
                     raise EdgeError("invalid CONTROL gateway response")
+                self.server.core_server.audit(
+                    principal=principal, request_id="edge.agent", operation="edge.agent",
+                    stage="completed", outcome="ok" if status == 200 else "denied",
+                    requested_resources=[],
+                )
                 self._send(status, payload, "application/json; charset=utf-8")
-            except (OSError, TimeoutError, EdgeError, http.client.HTTPException):
+            except (OSError, TimeoutError, ValueError, http.client.HTTPException):
                 self._error(HTTPStatus.SERVICE_UNAVAILABLE, "control_unavailable")
             return
         try:

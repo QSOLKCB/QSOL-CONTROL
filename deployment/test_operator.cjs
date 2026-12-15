@@ -1,74 +1,105 @@
 "use strict";
-// Built-in Node test runner only; zero npm packages and zero browser/runtime
-// dependencies. Executes the actual browser script against a minimal DOM stub.
-const { test } = require("node:test");
+// Execute the actual scripts with the built-in test runner, no browser packages.
+const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function launch() {
-  const handles = new Map();
-  const elements = new Map();
-  for (const name of ["token", "subject", "state", "result", "connect", "oracle", "clear"]) {
-    elements.set(name, {
-      value: "", textContent: "", disabled: false,
-      addEventListener(event, callback) { handles.set(name + ":" + event, callback); },
+const url = "https://project.invalid";
+const jwt = "fixture.access.token";
+function launch(script, reply) {
+  const events = {};
+  const elements = {};
+  for (const name of ["login", "email", "password", "submit", "message",
+                       "subject", "state", "result", "connect", "oracle", "clear"]) {
+    elements[name] = {
+      value: "", textContent: "", disabled: false, dataset: {url, key: "public-key"},
+      addEventListener(event, fn) { events[name + ":" + event] = fn; },
       focus() {},
-    });
+    };
   }
-  const events = new Map();
   const calls = [];
-  const script = fs.readFileSync(path.join(__dirname, "operator.js"), "utf8");
+  const locations = [];
   const context = {
-    document: { getElementById: (id) => elements.get(id) },
-    window: { addEventListener: (event, callback) => events.set(event, callback) },
-    async fetch(url, options) {
-      calls.push({ url, options });
-      return {ok: true, status: 200, async json() {return {ok: true, protocol: "fixture"};}};
+    AbortSignal,
+    document: {getElementById: id => elements[id]},
+    window: {
+      location: {replace: value => locations.push(value), reload: () => locations.push("reload")},
+      addEventListener(event, fn) { events[event] = fn; },
     },
+    async fetch(target, options) {
+      calls.push({target, options});
+      const [status, value] = await reply(target);
+      return {ok: status >= 200 && status < 300, status, json: async () => value};
+    }
   };
-  vm.runInNewContext(script, context, {filename: "deployment/operator.js", timeout: 1000});
-  return { handles, elements, events, calls };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, script), "utf8"), context);
+  return {events, elements, calls, locations};
 }
 
-test("repeated inspection reuses a tab-memory token, then ORACLE query works", async () => {
-  const state = launch();
-  const token = "a".repeat(48);
-  state.elements.get("token").value = token;
-  await state.handles.get("connect:click")();
-  assert.equal(state.calls.length, 1);
-  assert.equal(state.elements.get("token").value, "");
-  await state.handles.get("connect:click")();
-  assert.equal(state.calls.length, 2);
-  assert.equal(state.calls[1].options.headers.Authorization, "Bearer " + token);
-  state.elements.get("subject").value = "exact-subject";
-  await state.handles.get("oracle:click")();
-  assert.equal(state.calls.length, 3);
-  assert.equal(state.calls[2].url, "/v1/oracle/query");
-  assert.equal(state.calls[2].options.headers.Authorization, "Bearer " + token);
+async function login(exchange) {
+  const state = launch("login.js", target => target === "/auth/session" ? exchange :
+    [200, {access_token: jwt, refresh_token: "unused"}]);
+  state.elements.email.value = "user@example.invalid";
+  state.elements.password.value = "fixture-password";
+  await state.events["login:submit"]({preventDefault() {}});
+  return state;
+}
+
+test("password goes only to Auth, exchange submits only the bearer", async () => {
+  const {calls, elements, locations} = await login([200, {ok: true}]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].target, url + "/auth/v1/token?grant_type=password");
+  assert.equal(calls[0].options.credentials, "omit");
+  assert.equal(calls[0].options.redirect, "error");
+  assert.equal(calls[0].options.headers.apikey, "public-key");
+  assert.equal(JSON.parse(calls[0].options.body).password, "fixture-password");
+  assert.equal(elements.password.value, "");
+  assert.equal(calls[1].target, "/auth/session");
+  assert.equal(calls[1].options.headers.Authorization, "Bearer " + jwt);
+  assert.equal(calls[1].options.body, "{}");
+  assert.equal(calls[1].options.credentials, "same-origin");
+  assert.deepEqual(locations, ["/operator"]);
+  assert.ok(!JSON.stringify(calls).includes("unused"));
 });
 
-test("explicit replacement, clear and pagehide enforce in-memory lifetime", async () => {
-  const state = launch();
-  const first = "a".repeat(48);
-  const second = "b".repeat(48);
-  state.elements.get("token").value = first;
-  await state.handles.get("connect:click")();
-  state.elements.get("token").value = "  " + second + "  ";
-  await state.handles.get("connect:click")();
-  assert.equal(state.calls[1].options.headers.Authorization, "Bearer " + second);
-  state.handles.get("clear:click")();
-  assert.equal(state.elements.get("token").value, "");
-  const countBeforeClear = state.calls.length;
-  await state.handles.get("connect:click")();
-  assert.equal(state.calls.length, countBeforeClear, "cleared token must not send");
-  assert.match(state.elements.get("result").textContent, /Operator token required/);
+test("unapproved sign-in revokes the new session without exposing errors", async () => {
+  const {calls, elements, locations} = await login([403, {message: "sensitive"}]);
+  assert.equal(calls[2].target, url + "/auth/v1/logout?scope=local");
+  assert.match(elements.message.textContent, /does not have operator access/);
+  assert.equal(elements.password.value, "");
+  assert.deepEqual(locations, []);
+});
 
-  state.elements.get("token").value = first;
-  await state.handles.get("connect:click")();
-  state.events.get("pagehide")();
-  const countBeforeHide = state.calls.length;
-  await state.handles.get("oracle:click")();
-  assert.equal(state.calls.length, countBeforeHide, "pagehide-cleared token must not send");
+test("inspection and query use cookie, sign-out clears and stops requests", async () => {
+  const {events, calls, elements, locations} = launch("operator.js", () => [200, {ok: true, revoked: true}]);
+  await events["connect:click"]();
+  elements.subject.value = "fixture";
+  await events["oracle:click"]();
+  assert.equal(JSON.parse(calls[1].options.body).subject, "fixture");
+  await events["clear:click"]();
+  await events["connect:click"]();
+  assert.deepEqual(calls.map(c => c.target), ["/v1/snapshot", "/v1/oracle/query", "/auth/logout"]);
+  for (const {options} of calls) {
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.headers.Authorization, undefined);
+  }
+  assert.equal(elements.result.textContent, "");
+  assert.equal(elements.subject.value, "");
+  assert.deepEqual(locations, ["/"]);
+});
+
+test("expired access returns to login and stale views cannot repaint", async () => {
+  const state = launch("operator.js", target => target === "/auth/logout"
+    ? [200, {revoked: true}] : [401, {}]);
+  await state.events["connect:click"]();
+  assert.deepEqual(state.locations, ["/"]);
+  const other = launch("operator.js", () => [200, {ok: true, details: "private"}]);
+  const pending = other.events["connect:click"]();
+  other.events.pagehide();
+  await pending;
+  assert.equal(other.elements.result.textContent, "");
+  other.events.pageshow({persisted: true});
+  assert.deepEqual(other.locations, ["reload"]);
 });

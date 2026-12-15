@@ -1,3 +1,6 @@
 .qsol-control-restore-audit.jsonl
 restore-audit.jsonl
 *.restore-audit.jsonl
+
+deployment/_vendor/
+supabase/.temp/

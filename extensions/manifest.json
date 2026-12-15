@@ -49,7 +49,9 @@
       "control_storage_mutated_by_adapter": false
     },
     "render_readonly_edge": {
-      "status": "implemented-source-not-deployed",
+      "status": "deployment-verified-separately",
+      "operator_authentication": "supabase_auth",
+      "operator_authorization": "public.qsol_current_operator",
       "protocol": "qsol-control-render-edge/1",
       "source": "deployment/edge.py",
       "contract": "deployment/edge-contract.json",

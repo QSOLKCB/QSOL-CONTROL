@@ -7,7 +7,7 @@ multi-tenant, persistent, federated Council environment.
 
 ## Real integration
 
-- **CONTROL:** authenticates a 256-bit randomly generated bearer secret using
+- **CONTROL:** authenticates a random per-process bearer using
   the existing `qsol-control-remote-gateway/1` implementation on **loopback**.
   Only `control.health` and `control.capabilities` are allowlisted.
   The unmodified CONTROL dispatcher, principal mapping, rate counter and audit
@@ -25,49 +25,44 @@ multi-tenant, persistent, federated Council environment.
   No runtime GitHub fetches. Source provenance pinning is not authorship or
   semantic-truth certification.
 
-All endpoints except `GET /healthz` and static operator assets require a
-valid, locally generated bearer token. The operator browser stores the bearer
-only in memory. Strict same-origin check, response no-store headers, bounded
-input and output, bounded concurrency and explicit API route allowlists apply.
-No CORS. Operator functionality is hosted at Render's same HTTPS origin;
-GitHub Pages is **not** granted cross-origin API access.
+## Operator access
 
-## Before creating a Render service
+The public GitHub Pages observatory links to the Render sign-in page. Its HTML never handles credentials or calls this API. The gateway serves its own sign-in page at `/` and operator workspace at `/operator`. Static assets and `/healthz` are public. The health check reports only edge readiness.
 
-1. Review PR, verify exact commit and green CI, then merge.
-2. Generate a random **operator token locally** (do not put it in GitHub or a
-   ChatGPT message):
+1. The sign-in page sends the password directly to the configured Supabase Auth endpoint over HTTPS. Only the publishable key is used. The page exchanges the access token at `POST /auth/session` with an empty JSON object and discards the refresh token.
+2. Supabase's Data API verifies the bearer on each exchange, protected page load and API call. The argument-free `public.qsol_current_operator()` runs as the caller under RLS. It returns only the approved user's UUID. A private predicate checks the session belongs to that user, remains active, and belongs to an eligible confirmed account. The predicate needs definer rights solely to read the Auth tables. Neither editable metadata nor being signed in grants operator access.
+3. The browser receives a random handle in a Secure, HttpOnly, SameSite=Strict, host-only cookie. Render holds the token in process memory for at most one hour. Expiry or a process restart requires a new sign-in. The browser sends no token to GitHub Pages or into local storage.
+4. `POST /auth/logout` removes the handle before attempting Supabase local-scope sign-out. If revocation fails the UI reports it. Remove the UUID to cut off access on the next check. Login and logout take exactly `{}`. They and all cookie-authenticated POSTs require the exact HTTPS origin.
 
-   ```bash
-   python3 - <<'PY'
-   import hashlib, secrets
-   token = secrets.token_urlsafe(48)
-   print("Save this privately as your operator token:")
-   print(token)
-   print("Set QSOL_GATEWAY_TOKEN_SHA256 to:")
-   print("sha256:" + hashlib.sha256(token.encode()).hexdigest())
-   PY
+The three protected POSTs are `/v1/snapshot`, `/v1/oracle/query` and `/v1/agent`. Non-browser API clients can send a current Supabase access token in the Authorization Bearer header. Keep it out of command histories, URLs and logs. The former shared operator token has no fallback. A missing or invalid credential gets 401, an unapproved account gets 403, and an unavailable verifier gets 503. A signed-out visit to `/operator` returns to sign-in.
+
+No CORS. No browser-selected destinations. Responses are no-store. The read-only gateway keeps the existing operation allowlist, loopback isolation, bounded concurrency and source verification. The outer audit identifies the verified operator UUID. CONTROL audits the internal service principal separately. The Supabase database contains the access list, no FED memberships, ledger data, Council votes or inference credentials.
+
+## Configure a deployment
+
+1. Apply the [operator migration](../supabase/migrations/20261215114618_qsol_operator_access.sql) once to the chosen Supabase project. Keep `qsol_private` outside exposed schemas. The public Data API must expose the invoker function. Enable email/password sign-in. For a dedicated project, consider turning off new sign-ups in Supabase. The gateway has no registration form.
+2. Create and confirm the intended user in Authentication → Users. Verify their UUID independently. From the administrator SQL editor, replace the placeholder below with that UUID and check the returned row.
+
+   ```sql
+   insert into qsol_private.operators (user_id)
+   select id from auth.users
+   where id = '<verified-user-uuid>'::uuid and email_confirmed_at is not null
+     and not is_anonymous and deleted_at is null
+     and (banned_until is null or banned_until <= now())
+   returning user_id;
    ```
 
-3. Open Render Blueprint for the merged `QSOL-CONTROL` repository and confirm
-   **only one new Free Python web service**, `qsol-control-edge` in Singapore.
-   If Free is unavailable, **do not accept a paid fallback**.
-4. Supply the SHA-256 digest **only** in the Render secret environment variable
-   `QSOL_GATEWAY_TOKEN_SHA256`; keep the raw token private.
-5. Ensure the public hostname is `qsol-control-edge.onrender.com` or use
-   `QSOL_EDGE_PUBLIC_HOST` set to the actual exact DNS host if Render chose
-   another name. Do not place a URL or scheme there.
-6. Apply the Blueprint, inspect build output, check Render health
-   `/healthz`, open the service root, authenticate using your raw token and
-   run an inspection. Confirm only `control.health` and
-   `control.capabilities` can be accessed through `/v1/agent`.
-7. Check the service status, logs, billing and public response; only then
-   claim it is live. In Render, keep `afterzero-arena` suspended.
+   To revoke access, run `delete from qsol_private.operators where user_id = '<verified-user-uuid>'::uuid returning user_id` as an administrator. Never seed real operator identities in Git.
+
+3. On the existing Render service save `SUPABASE_URL` (the exact hosted project URL without a trailing slash) and `SUPABASE_PUBLISHABLE_KEY` (the matching `sb_publishable_` key). No service key, database password or signing secret is needed. The Blueprint prompts for values on first creation only. Set them on an existing service before deployment. A missing or malformed setting prevents startup.
+4. Verify CI and the exact reviewed revision. Deploy that revision from main on the Free service. Keep the managed hostname or set `QSOL_EDGE_PUBLIC_HOST` to the exact hostname. Confirm health, signed-out redirects and protected API denials. Sign in, inspect all components, query ORACLE and sign out. Check that reopening the operator page requires a new login.
+5. If a deployment fails, preserve the allowlist and correct the configuration before retrying. Deploying the old version can reactivate the previous shared credential if its digest is still configured.
 
 ## Local checks
 
 ```sh
 python3 -B -m unittest discover -s deployment -p 'test_*.py' -v
+bun test ./deployment/test_operator.cjs
 python3 -B tools/validate_control.py
 python3 -B tools/validate_extensions.py
 python3 -B -m deployment.pinned_sources   # explicitly downloads pinned public sources
@@ -97,7 +92,7 @@ read-only donor probe. Full CONTROL release CI remains separate.
   ORACLE ledger mutation, CONTROL File/Collection writes, replay execution,
   model inference, or provider credential enrollment.
 - There is deliberately no untrusted forwarded-IP or shared proxy-socket IP
-  quota. Only a validated CONTROL principal is charged the 35-request/minute
+  quota. Only an approved operator UUID is charged the 35-request/minute
   per-process limit. Authentication failures cannot consume another operator's
   quota. Anonymous traffic is constrained only by bounded sockets/timeouts and
   Render's upstream controls; it may still cause denial of service.
