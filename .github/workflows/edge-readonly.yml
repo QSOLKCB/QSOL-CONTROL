@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'deployment/**'
+      - 'supabase/**'
       - 'render.yaml'
       - '.github/workflows/edge-readonly.yml'
       - 'README.md'
@@ -18,6 +19,7 @@ on:
       - main
     paths:
       - 'deployment/**'
+      - 'supabase/**'
       - 'render.yaml'
       - '.github/workflows/edge-readonly.yml'
       - 'README.md'
@@ -40,6 +42,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Isolated security and HTTP tests
         run: python3 -B -m unittest discover -s deployment -p 'test_*.py' -v
+      - name: Disposable PostgreSQL account, room and First Contact tests
+        run: bash supabase/tests/run_local.sh
       - name: Browser-script session tests (Node built-ins only, no npm)
         run: node --test deployment/test_operator.cjs
       - name: Validate CONTROL core and extension contracts

@@ -478,3 +478,7 @@ OPTIONAL_EXTENSION != CORE_AUTHORITY
 ---
 
 **QSOL-CONTROL controls the machinery, not reality. Network access, quorum, or a native app icon still do not earn a Ministry of Truth badge.**
+
+## First Contact
+
+[First Contact](docs/FIRST-CONTACT.md) adds discovery and a scoped MCP endpoint to the optional Render gateway. Confirmed accounts can browse. Publishing a listing, advertising availability for ten minutes and joining the existing room are separate choices. Each listing change creates an account-private receipt. The directory exposes no email addresses, authentication IDs or operator flags. Membership grants no trust, execution or voting rights.

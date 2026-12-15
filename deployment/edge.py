@@ -34,6 +34,7 @@ from api.remote_http import (
     RemoteGatewayConfig, RemotePrincipal, RemoteRecordAccess,
     build_server, token_digest,
 )
+from deployment.first_contact import Grants, VERSIONS, rpc, verify_profile
 from deployment.persistence import LIMITS, Storage, Refused, parse
 from deployment.supabase_auth import (
     BEARER, COOKIE, LIFETIME, AccessDenied, AuthUnavailable, Sessions, Supabase,
@@ -288,6 +289,7 @@ class EdgeServer(ThreadingHTTPServer):
         self.config = config
         self.core_server = core_server
         self.sessions = Sessions()
+        self.grants = Grants()
         self._auth_slots = threading.BoundedSemaphore(8)
         self._slots = threading.BoundedSemaphore(MAX_THREADS)
         self._quota_lock = threading.Lock()
@@ -350,12 +352,16 @@ class EdgeHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, data: bytes, content_type: str, *,
               cookie: str | None = None, login_redirect: bool = False) -> None:
-        limit = {"/v1/arks": 1450000, "/v1/room": 330000, "/v1/workspace": 196608}
+        limit = {"/mcp": 720000, "/v1/arks": 1450000, "/v1/room": 330000, "/v1/workspace": 196608}
         if len(data) > limit.get(self.path, MAX_OUTPUT):
             data = _json({"protocol": EDGE_PROTOCOL, "ok": False,
                           "error": "response_limit"})
             status, content_type = 503, "application/json; charset=utf-8"
         self.send_response(status)
+        if self.path == "/mcp" and status == 405:
+            self.send_header("Allow","POST")
+        if self.path == "/mcp" and status == 401:
+            self.send_header("WWW-Authenticate",'Bearer realm="First Contact"')
         if cookie is not None:
             age = LIFETIME if cookie else 0
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Max-Age={age}; "
@@ -510,6 +516,9 @@ class EdgeHandler(BaseHTTPRequestHandler):
             return
         if not self._policy():
             return
+        if self.path == "/mcp":
+            self._error(405, "post_required")
+            return
         # A browser may probe for a favicon. Do not manufacture a JSON
         # application error for that browser-only optional asset.
         if path == "/favicon.ico":
@@ -558,11 +567,43 @@ class EdgeHandler(BaseHTTPRequestHandler):
             data = data.replace(b"{{KEY}}", auth.publishable_key.encode("ascii"))
         self._send(HTTPStatus.OK, data, typ)
 
+    def _mcp(self):
+        token, actor, scope = self.server.grants.resolve(self.headers, self.server.sessions)
+        account = self._verify(token)
+        if actor != account.id:
+            raise AccessDenied(401)
+        if not self.server.admit(actor):
+            self._error(429, "rate_limited")
+            return
+        versions = self.headers.get_all("MCP-Protocol-Version", [])
+        if versions and (len(versions) != 1 or versions[0] not in VERSIONS):
+            self._error(400, "unsupported_version")
+            return
+        if (len(self.headers.get_all("Content-Type", [])) != 1 or
+                self.headers.get_content_type() != "application/json"):
+            self._error(415, "json_required")
+            return
+        raw = self._body(16384)
+        if raw is None:
+            return
+        try:
+            frame = parse(raw)
+            _json(frame)
+        except (ValueError, Refused, RecursionError):
+            self._reply(400, {"jsonrpc":"2.0","id":None,
+                              "error":{"code":-32700,"message":"Invalid JSON request"}})
+            return
+        value = rpc(Storage(self.server.config, token, account), frame, scope)
+        if value is None:
+            self._send(202,b"", "application/json")
+        else:
+            self._reply(200,value)
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._policy():
             return
         session_route = self.path in {"/auth/session", "/auth/logout"}
-        if not session_route and self.path not in LIMITS and self.path not in {"/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
+        if not session_route and self.path not in LIMITS and self.path not in {"/mcp", "/v1/agent", "/v1/snapshot", "/v1/oracle/query"}:
             self._error(HTTPStatus.NOT_FOUND, "not_found")
             return
         # Cookie requests and login/logout must come from this exact origin.
@@ -573,6 +614,9 @@ class EdgeHandler(BaseHTTPRequestHandler):
             self._error(403, "origin_required")
             return
         try:
+            if self.path == "/mcp":
+                self._mcp()
+                return
             if session_route:
                 self._session_request()
                 return
@@ -581,7 +625,7 @@ class EdgeHandler(BaseHTTPRequestHandler):
             if not self.server.admit(account.id):
                 self._error(429, "rate_limited")
                 return
-            if not account.operator and self.path not in ("/v1/workspace", "/v1/room"):
+            if not account.operator and self.path not in ("/v1/workspace", "/v1/room", "/v1/directory", "/v1/mcp/access"):
                 raise AccessDenied(403)
             limit = LIMITS.get(self.path, MAX_AGENT_BODY if self.path == "/v1/agent" else MAX_BODY)
             raw = self._body(limit)
@@ -595,7 +639,11 @@ class EdgeHandler(BaseHTTPRequestHandler):
                 if self.headers.get_all("X-Qsol-View", []) != [expected]:
                     raise Refused("session_changed", 409)
             if self.path in LIMITS:
-                if self.path == "/v1/arks":
+                if self.path == "/v1/mcp/access":
+                    if not cookie_auth:
+                        raise AccessDenied(403)
+                    result = self.server.grants.manage(account.id, self._handle(), body)
+                elif self.path == "/v1/arks":
                     if not self.server._inspections.acquire(blocking=False):
                         raise Refused("inspection_busy", 429)
                     try:
@@ -699,6 +747,7 @@ def run() -> None:
         os.environ.pop(name, None)
     # If a pin is missing or drifted, never start an internet-facing listener.
     verify_sources()
+    verify_profile(config.vendor_root)
     # Fail before cutover if the database cannot authenticate this deployment.
     for delay in (0, 1, 3):
         time.sleep(delay)
@@ -736,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
     parsed = args.parse_args(argv)
     if parsed.probe:
         verify_sources()
+        verify_profile(VENDOR)
         class ProbeControl:
             def dispatch_local(self, request: dict[str, Any]) -> dict[str, Any]:
                 from api.dispatcher import AgentAPIDispatcher

@@ -10,8 +10,8 @@ from uuid import UUID
 from deployment import world_ark
 from deployment.supabase_auth import AccessDenied, AuthUnavailable
 
-LIMITS = {"/v1/workspace": 52000, "/v1/room": 8192, "/v1/arks": 1400000}
-ERRORS = {"archive_conflict": 409, "revision_conflict": 409, "not_found": 404,
+LIMITS = {"/v1/directory": 2048, "/v1/mcp/access": 256, "/v1/workspace": 52000, "/v1/room": 8192, "/v1/arks": 1400000}
+ERRORS = {"not_listed": 409, "archive_conflict": 409, "revision_conflict": 409, "not_found": 404,
           "record_limit": 409, "archive_limit": 409, "slow_down": 429, "daily_limit": 429}
 
 
@@ -76,6 +76,9 @@ class Storage:
         action = request.pop('action', None)
         require(type(action) is str)
         fields = set(request)
+        if path == '/v1/directory':
+            from deployment.first_contact import directory
+            return directory(self, action, request)
         if path == '/v1/room':
             if action == 'post':
                 require(fields == {'kind','body'} and request['kind'] in ('human','ai'))

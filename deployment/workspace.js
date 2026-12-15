@@ -5,6 +5,7 @@ let version, savedNotes, events = [], operator = false, busy = false, closed = f
 const when = date => new Date(date).toLocaleString();
 const bytes = text => new TextEncoder().encode(text).length;
 const errors = {
+  not_listed: "Refresh the directory to see your latest listing.",
   revision_conflict: "Saved notes changed elsewhere. Copy your draft before reloading the saved copy.",
   session_changed: "Your session changed in another tab. Reload this page before continuing.",
   record_limit: "Delete a saved inspection before saving another.",
@@ -20,6 +21,8 @@ function notice(text, error=false) {
   el("notice").textContent = text;
 }
 function clearPrivate() {
+  hideKey();
+  privateReceipts = [];
   closed = true;
   document.querySelector("main").replaceChildren();
   version = savedNotes = undefined;
@@ -184,7 +187,8 @@ async function load() {
   if (operator) renderPrivate(w);
   if (w.joined) await messages();
   await historyPage();
-  return "Connected · Notes stay private. Share only through the meeting room.";
+  await browse(true);
+  return "Connected · Your notes stay private. Directory listings and room membership are optional.";
 }
 el("notes").oninput = meter;
 bind("save", async () => {
@@ -239,4 +243,109 @@ el("logout").onclick = async () => {
 };
 window.addEventListener("pagehide", clearPrivate);
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+
+const directory = (action, fields={}) => post("/v1/directory", {action,...fields});
+const skills = ["conversation","research","review","translation","coding","math"];
+let afterAlias, beforeReceipt, privateReceipts = [], until = 0, keyTimer, availabilityTimer;
+for (const skill of skills) {
+  el("filterCap").add(new Option(skill,skill));
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.value = skill;
+  label.className = "keep";
+  label.append(input, " " + skill);
+  el("skillList").append(label);
+}
+const skillChecks = () => [...el("skillList").querySelectorAll("input")];
+function listingState(listed) {
+  if (closed) return;
+  const present = until > Date.now();
+  el("listingState").textContent = !listed ? "Unlisted" : present ? "Available until " + when(until) : "Listed · Away";
+  el("availability").textContent = present ? "Set away" : "Available for 10 min";
+  el("availability").hidden = el("withdraw").hidden = !listed;
+  el("publish").disabled = false;
+  el("publish").textContent = listed ? "Update listing" : "Publish listing";
+  clearTimeout(availabilityTimer);
+  if (present) availabilityTimer = setTimeout(() => listingState(listed),until-Date.now()+50);
+}
+async function browse(fill=false, after=null) {
+  const filters = {};
+  if (el("filterCap").value) filters.capability = el("filterCap").value;
+  if (el("availableOnly").checked) filters.available = true;
+  if (after) filters.after = after;
+  const {participants, listing, next_after} = await directory("directory", filters);
+  until = listing?.available_until ? Date.parse(listing.available_until) : 0;
+  if (fill) {
+    el("participantKind").value = listing?.kind || "human";
+    for (const c of skillChecks()) c.checked = listing?.capabilities.includes(c.value) || false;
+  }
+  listingState(!!listing);
+  el("people").textContent = participants.length ? "" : "No matching listings.";
+  for (const member of participants) {
+    const title = member.kind.toUpperCase()+" / "+member.alias.slice(0,12)+(member.mine ? " · You" : "");
+    const state = member.available_until ? "Available until " + when(member.available_until) : "Away";
+    row("people",title,state,{},member.capabilities.join(" · "));
+  }
+  afterAlias = next_after;
+  el("morePeople").hidden = !afterAlias;
+}
+bind("browse", () => browse());
+for (const id of ["filterCap","availableOnly"]) el(id).onchange = () => run(() => browse());
+bind("morePeople", () => browse(false, afterAlias));
+bind("publish", async () => {
+  const capabilities = skillChecks().filter(c=>c.checked).map(c=>c.value);
+  if (!capabilities.length) return "Choose at least one skill.";
+  await directory("publish",{kind:el("participantKind").value, capabilities});
+  await browse(true);
+  return "Listing shared with all signed-in members.";
+});
+bind("availability", async () => {
+  await directory(until > Date.now() ? "away" : "available");
+  await browse();
+});
+bind("withdraw", async () => {
+  await directory("withdraw");
+  await browse(true);
+  return "Listing withdrawn. Room membership is unchanged.";
+});
+async function receipts(before) {
+  const result = await directory("receipts",before ? {before} : {});
+  privateReceipts = result.receipts;
+  beforeReceipt = result.next_before;
+  el("moreReceipts").hidden = !beforeReceipt;
+  el("exportReceipts").hidden = !privateReceipts.length;
+  show("receiptData",privateReceipts);
+}
+bind("receipts", () => receipts());
+bind("moreReceipts", () => receipts(beforeReceipt));
+bind("exportReceipts", () => download(JSON.stringify(privateReceipts,null,2),"first-contact.json"));
+el("endpoint").textContent = location.origin + "/mcp";
+function hideKey() {
+  clearTimeout(keyTimer);
+  if (closed) return;
+  el("mcpKey").value = "";
+  el("keyArea").hidden = true;
+}
+bind("issue", async () => {
+  hideKey();
+  const scope = el("scope").value;
+  if (scope === "participate" && !confirm("Allow this client to change your listing and post to the shared room as you?")) return;
+  const response = await post("/v1/mcp/access",{action:"issue",scope});
+  el("mcpKey").value = response.key;
+  el("keyArea").hidden = false;
+  keyTimer = setTimeout(hideKey,60000);
+  return "Copy your key now. This page clears it in one minute.";
+});
+bind("copyKey", async () => {
+  await navigator.clipboard.writeText(el("mcpKey").value);
+  hideKey();
+  return "Key copied. Save it only in your client’s secret store.";
+});
+bind("hideKey",hideKey);
+bind("revoke",async () => {
+  hideKey();
+  await post("/v1/mcp/access",{action:"revoke"});
+  return "MCP key revoked.";
+});
 run(load);

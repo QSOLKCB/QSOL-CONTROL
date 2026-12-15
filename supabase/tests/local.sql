@@ -10,6 +10,7 @@ create function auth.jwt() returns jsonb language sql stable as $$ select curren
 create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt() ->> 'sub')::uuid $$;
 \ir ../migrations/20261215114618_qsol_operator_access.sql
 \ir ../migrations/20261215124818_nexus_persistence.sql
+\ir ../migrations/20261216002000_first_contact.sql
 insert into auth.users(id,email_confirmed_at) values ('00000000-0000-4000-8000-000000000001',now()),('00000000-0000-4000-8000-000000000002',now());
 insert into auth.sessions(id,user_id) values ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000002');
 insert into qsol_private.operators values ('00000000-0000-4000-8000-000000000001');
@@ -62,6 +63,7 @@ do $$ begin
   begin perform public.qsol_persist('room.read','{}'); assert false;
     exception when insufficient_privilege then null; end;
 end $$;
+\ir first_contact.sql
 reset role;
 insert into qsol_private.operators values('00000000-0000-4000-8000-000000000002');
 set role authenticated;

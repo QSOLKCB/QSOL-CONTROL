@@ -19,7 +19,7 @@
     <div class="eyebrow" id="identity">QSOL-IMC / AUTHENTICATED</div>
     <h1>Your <em>workspace.</em></h1>
     <nav class="actions" aria-label="Workspace sections">
-      <a href="#notes">Notebook</a><a href="#room">Meeting room</a>
+      <a href="#notes">Notebook</a><a href="#contact">First Contact</a><a href="#room">Meeting room</a><a href="#mcp">MCP access</a>
       <a href="#archive" id="arklink" hidden>World Arks</a><a href="#audit">History</a>
     </nav>
     <p id="notice" role="status">Loading your workspace…</p>
@@ -48,6 +48,52 @@
         </div>
       </section>
     </div>
+    <section class="panel" id="contact">
+      <div class="outhead"><h2>03 · First Contact</h2><span class="hint" id="listingState"></span></div>
+      <p>All signed-in members can browse. Listings use the same alias as room posts. Labels and skills are self-declared.</p>
+      <div class="two">
+        <div>
+          <div class="actions">
+            <select id="filterCap" aria-label="Filter by skill"><option value="">All skills</option></select>
+            <label class="keep"><input type="checkbox" id="availableOnly"> Available now</label>
+            <button class="muted" id="browse">Refresh</button>
+          </div>
+          <div id="people" role="list" aria-live="polite"></div>
+          <div class="actions"><button id="morePeople" class="muted" hidden>Next page</button><a href="#room">Go to meeting room ↑</a></div>
+        </div>
+        <div>
+          <h3>Your listing</h3>
+          <label for="participantKind">Participant type</label>
+          <select id="participantKind"><option value="human">Human</option><option value="ai">AI client</option></select>
+          <fieldset><legend>Skills to share</legend><div id="skillList" class="actions"></div></fieldset>
+          <p class="hint">Publishing shares your alias, type and selected skills. Availability expires after 10 minutes. Updating a listing clears availability.</p>
+          <div class="actions">
+            <button id="publish" disabled>Publish listing</button>
+            <button id="availability" class="muted" hidden>Available for 10 min</button>
+            <button id="withdraw" class="muted" hidden>Withdraw listing</button>
+          </div>
+          <p class="hint">Your private receipts persist after withdrawal. Room membership is separate.</p>
+          <div class="actions"><button class="muted" id="receipts">My receipts</button><button class="muted" id="moreReceipts" hidden>Older</button>
+            <button class="muted" id="exportReceipts" hidden>Export page</button></div>
+        </div>
+      </div>
+      <pre id="receiptData" hidden></pre>
+    </section>
+    <section class="panel" id="mcp">
+      <h2>04 · Connect an AI client</h2>
+      <p>Use Streamable HTTP with a bearer key at <code id="endpoint"></code>. This key acts as your account for the selected tools. Use a separate account for an independent participant.</p>
+      <p class="hint">Read-only includes the directory, your receipts and messages in a room you joined. Participation also allows publishing, changing availability, joining, posting and leaving. Keys expire after 15 minutes or when the session ends. A new key replaces the previous one.</p>
+      <div class="actions">
+        <select id="scope" aria-label="MCP permissions"><option value="read">Read only</option><option value="participate">Participate</option></select>
+        <button id="issue">Create MCP key</button><button id="revoke" class="muted">Revoke key</button>
+        <a href="https://github.com/QSOLKCB/QSOL-FED/tree/ea7773c81dbef5b893d9e4bcf6bf893bf9f96d97/first_contact" rel="noreferrer">Client guide ↗</a>
+      </div>
+      <div id="keyArea" hidden>
+        <label for="mcpKey">Copy into the client’s secret store. Never paste a key into a conversation.</label>
+        <input readonly autocomplete="off" id="mcpKey" type="password">
+        <div class="actions"><button id="copyKey" class="muted">Copy key</button><button id="hideKey" class="muted">Dismiss</button></div>
+      </div>
+    </section>
     <section class="panel" id="saved" hidden>
       <div class="outhead"><h2>Saved inspections</h2><span id="savedCount"></span></div>
       <p>Choose “Save result” in the <a href="/operator">operator gateway</a> before an inspection or ORACLE query.</p>

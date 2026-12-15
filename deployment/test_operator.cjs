@@ -11,7 +11,7 @@ const jwt = "fixture.access.token";
 function launch(script, reply) {
   const events = {};
   const elements = {};
-  for (const name of ["login", "email", "password", "submit", "message",
+  for (const name of ["login", "email", "password", "submit", "message", "formTitle", "switchMode",
                        "subject", "keep", "state", "result", "connect", "oracle", "clear"]) {
     elements[name] = {
       value: "", textContent: "", disabled: false, dataset: {url, key: "public-key"},
@@ -25,7 +25,7 @@ function launch(script, reply) {
     AbortSignal,
     document: {body: {dataset: {view: "fixture"}}, getElementById: id => elements[id]},
     window: {
-      location: {replace: value => locations.push(value), reload: () => locations.push("reload")},
+      location: {origin: "https://edge.invalid", replace: value => locations.push(value), reload: () => locations.push("reload")},
       addEventListener(event, fn) { events[event] = fn; },
     },
     async fetch(target, options) {
@@ -112,4 +112,18 @@ test("confirmed member reaches the workspace and operator saves are explicit",as
   await state.events["connect:click"]();
   assert.equal(JSON.parse(state.calls[0].options.body).save,true);
   assert.equal(state.calls[0].options.headers["X-Qsol-View"],"fixture");
+});
+
+test("account creation sends credentials only to Supabase and waits for confirmation", async () => {
+  const {events, elements, calls, locations} = launch("login.js", () => [200,{id:"fixture"}]);
+  events["switchMode:click"]();
+  elements.email.value = "test@example.invalid";
+  elements.password.value = "fixture-only";
+  await events["login:submit"]({preventDefault() {}});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].target, url + "/auth/v1/signup?redirect_to=https%3A%2F%2Fedge.invalid%2F");
+  assert.equal(calls[0].options.credentials,"omit");
+  assert.equal(elements.password.value,"");
+  assert.match(elements.message.textContent,/confirm/);
+  assert.deepEqual(locations,[]);
 });

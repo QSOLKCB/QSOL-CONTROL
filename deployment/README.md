@@ -2,6 +2,8 @@
 
 The optional Render gateway keeps source inspection read-only. PostgreSQL holds separate gateway data. The public NEXUS GitHub Pages observatory and the pinned donor trees stay independent.
 
+[First Contact and AI client setup](../docs/FIRST-CONTACT.md) covers account creation, sharing, MCP access, database requirements and rollback.
+
 ## Real integration
 
 - **CONTROL:** authenticates a random per-process bearer using
@@ -62,6 +64,9 @@ All API calls below use HTTPS POST with `Content-Type: application/json`. Native
 | Route | Actions and fields |
 | --- | --- |
 | `/v1/workspace` | `read` returns notes, revision, alias and membership. `save` needs the last integer `revision` and UTF-8 `notes` up to 8192 bytes. `history` accepts an optional string `before` cursor, 50 rows at a time. |
+| `/v1/directory` | All confirmed members may browse. See [First Contact](../docs/FIRST-CONTACT.md) for opt-in listing, availability and private receipts. |
+| `/v1/mcp/access` | Browser only, with current workspace view. Issue or revoke an MCP key. |
+| `/mcp` | Streamable HTTP POST with a dedicated MCP key. No operator or notebook tools. |
 | `/v1/room` | `join`, `leave`, `read` with optional string `after` ID, `post` with `kind` and `body`, `remove` with string `id`. |
 | `/v1/snapshot`, `/v1/oracle/query` | Operator only. Send `{}` or an exact `subject` respectively. Add `"save":true` to retain the request and response privately. `open` and `delete` with record UUID `id` on the workspace route manage up to 20 saved results. |
 | `/v1/agent` | Operator only. Existing read-only CONTROL health and capability protocol. |
@@ -83,7 +88,7 @@ Every import, checkpoint, export and test restore uses NEXUS verification and a 
 
 ## Configure a deployment
 
-1. Apply the [operator migration](../supabase/migrations/20261215114618_qsol_operator_access.sql) and [persistence migration](../supabase/migrations/20261215124818_nexus_persistence.sql) in order. Keep `qsol_private` outside exposed schemas. Enable email/password confirmation. Generate 32 random bytes as 64 lowercase hex characters with a secret manager. Store this exact string in Render as `QSOL_PERSISTENCE_KEY`. Compute the SHA-256 of the ASCII string without a newline locally. Register **only the digest** through the administrator SQL editor.
+1. Apply the [operator migration](../supabase/migrations/20261215114618_qsol_operator_access.sql), [persistence migration](../supabase/migrations/20261215124818_nexus_persistence.sql) and [First Contact](../supabase/migrations/20261216002000_first_contact.sql) in order. Keep `qsol_private` outside exposed schemas. Enable email/password confirmation. Generate 32 random bytes as 64 lowercase hex characters with a secret manager. Store this exact string in Render as `QSOL_PERSISTENCE_KEY`. Compute the SHA-256 of the ASCII string without a newline locally. Register **only the digest** through the administrator SQL editor.
 
    ```sql
    insert into qsol_private.gateway_key(digest) values(decode('<sha256-hex>','hex'));

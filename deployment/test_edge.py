@@ -128,7 +128,8 @@ class ConfigurationTests(unittest.TestCase):
         protected = {row["path"] for row in edge["public_endpoints"] if row["authentication"]}
         self.assertEqual(protected, {"/operator", "/auth/session", "/v1/snapshot",
                                      "/v1/oracle/query", "/v1/agent", "/workspace",
-                                     "/v1/workspace", "/v1/room", "/v1/arks"})
+                                     "/v1/workspace", "/v1/room", "/v1/arks",
+                                     "/v1/directory", "/v1/mcp/access", "/mcp"})
         self.assertIn("supabase/migrations/20261215114618_qsol_operator_access.sql",
                       core["documentation"])
         self.assertTrue(edge["security"]["durable_multiuser"])
@@ -307,6 +308,64 @@ class EdgeHTTPTests(unittest.TestCase):
         self.assertNotIn(TOKEN, cookie)
         self.assertTrue(cookie.startswith(COOKIE + "="))
         return {"Cookie": cookie.split(";")[0]}
+
+    def test_directory_input_and_confirmed_access(self):
+        self.post.return_value = 200,json.dumps({"id":USER,"operator":False}).encode()
+        path = "/v1/directory"
+        self.assertEqual(self.request("POST",path,{"action":"directory"},auth=False)[0],401)
+        for body in ({"action":"publish","kind":"ai","capabilities":["a"]},
+                     {"action":"publish","kind":"ai","capabilities":["math","math"]},
+                     {"action":"available","actor":USER},{"action":"directory","after":"bad"},
+                     {"action":"directory","available":1},{"action":"receipts","before":42},
+                     {"action":"get"},{"action":"directory","operator":True}):
+            self.assertEqual(self.request("POST",path,body)[0],400)
+        self.persist.assert_not_called()
+        self.assertEqual(self.request("POST",path,{"action":"directory","capability":"math"})[0],200)
+        self.persist.assert_called_once_with(TOKEN,"fc.directory",{"capability":"math"})
+
+    def test_mcp_account_keys_scopes_and_protocol(self):
+        from deployment.first_contact import READ, TOOLS
+        import hashlib
+        cookie = self.login()
+        view = hashlib.sha256(cookie["Cookie"].split("=")[1].encode()).hexdigest()
+        def manage(body):
+            return self.request("POST","/v1/mcp/access",body,auth=False,origin=ORIGIN,
+                                extra={**cookie,"X-Qsol-View":view})
+        self.assertEqual(self.request("POST","/v1/mcp/access",{"action":"issue","scope":"read"})[0],403)
+        self.assertEqual(self.request("GET","/mcp",auth=False)[0],405)
+        self.assertEqual(self.request("POST","/mcp",{})[0],401)
+        def grant(scope):
+            status, data, headers = manage({"action":"issue","scope":scope})
+            self.assertEqual((status,headers["Cache-Control"]),(200,"no-store"))
+            self.assertNotIn(TOKEN,str(data))
+            return {"Authorization":"Bearer "+data["key"]}
+        read = grant("read")
+        def call(key, method="tools/list",params=None,notification=False):
+            body = {"jsonrpc":"2.0","method":method,"params":params or {}}
+            if not notification:
+                body["id"]=2
+            return self.request("POST","/mcp",body,auth=False,extra=key)[:2]
+        self.assertEqual(call(read,"initialize",{"protocolVersion":"2025-06-18","clientInfo":{},
+                         "capabilities":{}})[1]["result"]["protocolVersion"],"2025-06-18")
+        self.assertEqual(call(read,"notifications/initialized",notification=True),(202,b""))
+        self.assertEqual(call({**read,"MCP-Protocol-Version":"unknown"})[0],400)
+        self.assertEqual({t["name"] for t in call(read)[1]["result"]["tools"]},READ)
+        self.assertEqual(call(read,"tools/call",{"name":"qsol_publish"})[1]["error"]["code"],-32602)
+        write = grant("participate")
+        self.assertEqual(call(read)[0],401)
+        self.assertEqual({t["name"] for t in call(write)[1]["result"]["tools"]},set(TOOLS))
+        for name in ("qsol_room_remove","workspace.read","qsol_grant","council.run","qsol_snapshot"):
+            self.assertEqual(call(write,"tools/call",{"name":name})[1]["error"]["code"],-32602)
+        self.assertIn("error",call(write,"tools/call",{"name":"qsol_directory",
+                       "arguments":{"action":"workspace.read"}})[1])
+        self.persist.assert_not_called()
+        self.assertFalse(call(write,"tools/call",{"name":"qsol_room_join"})[1]["result"]["isError"])
+        self.persist.assert_called_once_with(TOKEN,"room.join",{})
+        self.assertEqual(manage({"action":"revoke"})[0],200)
+        self.assertEqual(call(write)[0],401)
+        fresh = grant("read")
+        self.assertEqual(self.request("POST","/auth/logout",{},auth=False,origin=ORIGIN,extra=cookie)[0],200)
+        self.assertEqual(call(fresh)[0],401)
 
     def test_public_login_and_protected_page(self):
         code, page, headers = self.request("GET", "/", auth=False)
